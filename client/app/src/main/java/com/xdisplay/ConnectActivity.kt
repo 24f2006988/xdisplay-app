@@ -30,6 +30,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 
 /**
  * Connection picker: USB Tethering (works on every Android device with zero USB debugging),
@@ -88,7 +90,8 @@ class ConnectActivity : Activity() {
 
     private fun permissionIntent(): PendingIntent {
         // Mutable: the system adds EXTRA_ACCESSORY and EXTRA_PERMISSION_GRANTED to it.
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
         return PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION).setPackage(packageName), flags)
     }
 
@@ -266,6 +269,15 @@ class ConnectActivity : Activity() {
                     override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
                 })
                 input.requestFocus()
+                input.setOnEditorActionListener { _, actionId, _ ->
+                    if (actionId == EditorInfo.IME_ACTION_DONE && input.text?.length == PIN_LENGTH) {
+                        dialog.dismiss()
+                        launch(target, hostId, input.text.toString())
+                        true
+                    } else {
+                        false
+                    }
+                }
             }
     }
 
@@ -273,8 +285,7 @@ class ConnectActivity : Activity() {
         val text = addressInput.text.toString().trim()
         val host = text.substringBefore(':')
         val port = if (text.contains(':')) text.substringAfter(':').toIntOrNull() else Target.DEFAULT_PORT
-        val octets = host.split('.')
-        val validHost = octets.size == 4 && octets.all { part -> part.toIntOrNull()?.let { it in 0..255 } == true }
+        val validHost = DeviceCapabilities.isValidIpv4Address(host)
         if (!validHost || port == null || port !in 1..65535) {
             showMessage("Enter the PC's IPv4 address, for example 192.168.1.20", error = true)
             return
@@ -391,9 +402,27 @@ class ConnectActivity : Activity() {
     }
 
     private fun buildLayout(): View {
+        val baseLeft = dp(24)
+        val baseTop = dp(28)
+        val baseRight = dp(24)
+        val baseBottom = dp(28)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(28), dp(24), dp(28))
+            setPadding(baseLeft, baseTop, baseRight, baseBottom)
+        }
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars()
+                    or WindowInsetsCompat.Type.displayCutout()
+                    or WindowInsetsCompat.Type.ime()
+            )
+            v.setPadding(
+                baseLeft + bars.left,
+                baseTop + bars.top,
+                baseRight + bars.right,
+                baseBottom + bars.bottom
+            )
+            insets
         }
 
         root.addView(label("XDisplay", 30f, Color.WHITE, bold = true))

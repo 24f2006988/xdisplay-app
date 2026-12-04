@@ -251,6 +251,7 @@ class InkOverlayView(context: Context) : View(context) {
 
     /** Human-readable connection target shown in the HUD, e.g. "USB" or "Desk PC (192.168.1.20)". */
     var targetLabel: String = "USB"
+    var supportsHardwareHevc: Boolean = true
 
     /** Selects the wording of the waiting screen: loopback cable vs. USB tethering vs. Wi-Fi. */
     var isUsbLink: Boolean = true
@@ -271,6 +272,12 @@ class InkOverlayView(context: Context) : View(context) {
     // Sample rate calculation
     private var sampleCountWindow = 0
     private var windowStartMs = System.currentTimeMillis()
+
+    private val layout = OverlayLayout()
+
+    private fun syncRect(dst: RectF, src: OverlayLayout.LayoutBox) {
+        dst.set(src.left, src.top, src.right, src.bottom)
+    }
 
     // Menu & HUD Visibility State (All options stay hidden until menu button is clicked)
     var showMenu: Boolean = false
@@ -337,6 +344,7 @@ class InkOverlayView(context: Context) : View(context) {
     private val modalFps60Rect = RectF()
     private val modalFps90Rect = RectF()
     private val modalFps120Rect = RectF()
+    private val modalFps144Rect = RectF()
     private val modalBitrateAutoRect = RectF()
     private val modalBitrate15Rect = RectF()
     private val modalBitrate25Rect = RectF()
@@ -428,6 +436,10 @@ class InkOverlayView(context: Context) : View(context) {
     private var zoomScale = 1f
     private var zoomPanX = 0f
     private var zoomPanY = 0f
+    private var videoLeft = 0f
+    private var videoTop = 0f
+    private var videoWidth = 0f
+    private var videoHeight = 0f
     private val minimapRect = RectF()
     private val minimapViewRect = RectF()
 
@@ -445,6 +457,14 @@ class InkOverlayView(context: Context) : View(context) {
         zoomScale = scale
         zoomPanX = panX
         zoomPanY = panY
+        invalidate()
+    }
+
+    fun setVideoBounds(left: Float, top: Float, width: Float, height: Float) {
+        videoLeft = left
+        videoTop = top
+        videoWidth = width
+        videoHeight = height
         invalidate()
     }
 
@@ -483,8 +503,9 @@ class InkOverlayView(context: Context) : View(context) {
         val shape = cursorStateBuf[2].toInt()
         val vis = cursorStateBuf[3] > 0.5f
 
-        val sx = (normX * width) * zoomScale + zoomPanX
-        val sy = (normY * height) * zoomScale + zoomPanY
+        val vw = if (videoWidth > 0f) videoWidth else width.toFloat()
+        val vh = if (videoHeight > 0f) videoHeight else height.toFloat()
+        val (sx, sy) = InputMath.normToScreen(normX, normY, videoLeft, videoTop, vw, vh, zoomScale, zoomPanX, zoomPanY)
 
         val changed = (vis != cursorVisible) || (shape != cursorShape) ||
                 (kotlin.math.abs(sx - cursorScreenX) > 0.5f) || (kotlin.math.abs(sy - cursorScreenY) > 0.5f)
@@ -717,6 +738,11 @@ class InkOverlayView(context: Context) : View(context) {
             }
             if (modalFps120Rect.contains(x, y)) {
                 selectedFps = 120
+                invalidate()
+                return true
+            }
+            if (modalFps144Rect.contains(x, y)) {
+                selectedFps = 144
                 invalidate()
                 return true
             }
@@ -1024,77 +1050,47 @@ class InkOverlayView(context: Context) : View(context) {
         }
 
         // 3. Render Top-Right Menu Button (The ONE button visible by default)
-        val menuBtnW = 86f * density
-        val menuBtnH = 34f * density
-        val topMargin = 14f * density
-        val rightMargin = width - 14f * density
-
-        menuToggleBtnRect.set(rightMargin - menuBtnW, topMargin, rightMargin, topMargin + menuBtnH)
+        val wF = width.toFloat()
+        val hF = height.toFloat()
+        layout.computeMenu(wF, hF, density)
+        syncRect(menuToggleBtnRect, layout.menuToggleBtn)
 
         val menuPaint = if (showMenu) btnActivePaint else btnPaint
-        canvas.drawRoundRect(menuToggleBtnRect, 10f * density, 10f * density, menuPaint)
-        canvas.drawRoundRect(menuToggleBtnRect, 10f * density, 10f * density, hudBorderPaint)
+        val btnRadius = (10f * density).coerceAtMost(menuToggleBtnRect.height() * 0.35f)
+        canvas.drawRoundRect(menuToggleBtnRect, btnRadius, btnRadius, menuPaint)
+        canvas.drawRoundRect(menuToggleBtnRect, btnRadius, btnRadius, hudBorderPaint)
         val menuLabel = if (showMenu) "✕ CLOSE" else "⚙ MENU"
         btnTextPaint.color = Color.WHITE
-        btnTextPaint.textSize = 12f * density
-        canvas.drawText(menuLabel, menuToggleBtnRect.centerX(), menuToggleBtnRect.centerY() + 5f * density, btnTextPaint)
+        btnTextPaint.textSize = (menuToggleBtnRect.height() * 0.36f).coerceIn(8f * density, 12f * density)
+        canvas.drawText(menuLabel, menuToggleBtnRect.centerX(), menuToggleBtnRect.centerY() + btnTextPaint.textSize * 0.36f, btnTextPaint)
 
         // 4. Render Options Panel (ALL options remain hidden until showMenu is true)
         if (showMenu) {
-            val optBtnW = 126f * density
-            val optBtnH = 34f * density
-            val optSpacing = 8f * density
-            val panelPad = 10f * density
+            syncRect(menuPanelRect, layout.menuPanel)
+            syncRect(clearBtnRect, layout.clearBtn)
+            syncRect(hudToggleBtnRect, layout.hudToggleBtn)
+            syncRect(pinchBtnRect, layout.pinchBtn)
+            syncRect(inkFadeBtnRect, layout.inkFadeBtn)
+            syncRect(barrelBtnRect, layout.barrelBtn)
+            syncRect(pressureCurveBtnRect, layout.pressureCurveBtn)
+            syncRect(penModeBtnRect, layout.penModeBtn)
+            syncRect(keysToggleBtnRect, layout.keysToggleBtn)
+            syncRect(settingsBtnRect, layout.settingsBtn)
 
-            val panelW = (5 * optBtnW) + (4 * optSpacing) + (panelPad * 2)
-            val panelH = (2 * optBtnH) + optSpacing + (panelPad * 2)
-            val panelRight = rightMargin
-            val panelTop = menuToggleBtnRect.bottom + 8f * density
-            val panelLeft = panelRight - panelW
-            val panelBottom = panelTop + panelH
+            val panelRadius = 14f * density * layout.menuScale
+            canvas.drawRoundRect(menuPanelRect, panelRadius, panelRadius, hudBgPaint)
+            canvas.drawRoundRect(menuPanelRect, panelRadius, panelRadius, hudBorderPaint)
 
-            menuPanelRect.set(panelLeft, panelTop, panelRight, panelBottom)
-            canvas.drawRoundRect(menuPanelRect, 14f * density, 14f * density, hudBgPaint)
-            canvas.drawRoundRect(menuPanelRect, 14f * density, 14f * density, hudBorderPaint)
+            drawMenuOptionBtn(canvas, clearBtnRect, "CLEAR 🗑", false, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, hudToggleBtnRect, if (showHud) "HUD: ON 👁" else "HUD: OFF ✕", showHud, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, pinchBtnRect, if (pinchZoomEnabled) "PINCH: ZOOM" else "PINCH: PC", pinchZoomEnabled, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, inkFadeBtnRect, inkMode.label, inkMode != InkMode.OFF, density, layout.menuScale)
 
-            // Row 1: CLEAR, HUD, PINCH, INK FADE
-            val r1Top = panelTop + panelPad
-            val r1Bottom = r1Top + optBtnH
-            var curX = panelLeft + panelPad
-
-            clearBtnRect.set(curX, r1Top, curX + optBtnW, r1Bottom)
-            curX += optBtnW + optSpacing
-            hudToggleBtnRect.set(curX, r1Top, curX + optBtnW, r1Bottom)
-            curX += optBtnW + optSpacing
-            pinchBtnRect.set(curX, r1Top, curX + optBtnW, r1Bottom)
-            curX += optBtnW + optSpacing
-            inkFadeBtnRect.set(curX, r1Top, curX + optBtnW, r1Bottom)
-
-            drawMenuOptionBtn(canvas, clearBtnRect, "CLEAR 🗑", false, density)
-            drawMenuOptionBtn(canvas, hudToggleBtnRect, if (showHud) "HUD: ON 👁" else "HUD: OFF ✕", showHud, density)
-            drawMenuOptionBtn(canvas, pinchBtnRect, if (pinchZoomEnabled) "PINCH: ZOOM" else "PINCH: PC", pinchZoomEnabled, density)
-            drawMenuOptionBtn(canvas, inkFadeBtnRect, inkMode.label, inkMode != InkMode.OFF, density)
-
-            // Row 2: BARREL, CURVE, PEN MODE, KEYS, SETTINGS
-            val r2Top = r1Bottom + optSpacing
-            val r2Bottom = r2Top + optBtnH
-            curX = panelLeft + panelPad
-
-            barrelBtnRect.set(curX, r2Top, curX + optBtnW, r2Bottom)
-            curX += optBtnW + optSpacing
-            pressureCurveBtnRect.set(curX, r2Top, curX + optBtnW, r2Bottom)
-            curX += optBtnW + optSpacing
-            penModeBtnRect.set(curX, r2Top, curX + optBtnW, r2Bottom)
-            curX += optBtnW + optSpacing
-            keysToggleBtnRect.set(curX, r2Top, curX + optBtnW, r2Bottom)
-            curX += optBtnW + optSpacing
-            settingsBtnRect.set(curX, r2Top, curX + optBtnW, r2Bottom)
-
-            drawMenuOptionBtn(canvas, barrelBtnRect, "BARREL: $barrelMappingName", false, density)
-            drawMenuOptionBtn(canvas, pressureCurveBtnRect, "CURVE: $pressureCurveName", false, density)
-            drawMenuOptionBtn(canvas, penModeBtnRect, if (penOnlyMode) "PEN: ONLY 🖊" else "PEN: ALL 🖐", penOnlyMode, density)
-            drawMenuOptionBtn(canvas, keysToggleBtnRect, if (showSidebar) "KEYS: ON ◀" else "KEYS: OFF ▶", showSidebar, density)
-            drawMenuOptionBtn(canvas, settingsBtnRect, "SETTINGS ⚙", showSettingsModal, density)
+            drawMenuOptionBtn(canvas, barrelBtnRect, "BARREL: $barrelMappingName", false, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, pressureCurveBtnRect, "CURVE: $pressureCurveName", false, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, penModeBtnRect, if (penOnlyMode) "PEN: ONLY 🖊" else "PEN: ALL 🖐", penOnlyMode, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, keysToggleBtnRect, if (showSidebar) "KEYS: ON ◀" else "KEYS: OFF ▶", showSidebar, density, layout.menuScale)
+            drawMenuOptionBtn(canvas, settingsBtnRect, "SETTINGS ⚙", showSettingsModal, density, layout.menuScale)
         }
 
         // 5. Render Minimap if zoomed
@@ -1118,49 +1114,45 @@ class InkOverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun drawMenuOptionBtn(canvas: Canvas, rect: RectF, text: String, isActive: Boolean, density: Float) {
+    private fun drawMenuOptionBtn(canvas: Canvas, rect: RectF, text: String, isActive: Boolean, density: Float, scale: Float = 1f) {
         val paint = if (isActive) btnActivePaint else btnPaint
-        canvas.drawRoundRect(rect, 8f * density, 8f * density, paint)
-        canvas.drawRoundRect(rect, 8f * density, 8f * density, hudBorderPaint)
+        val r = 8f * density * scale
+        canvas.drawRoundRect(rect, r, r, paint)
+        canvas.drawRoundRect(rect, r, r, hudBorderPaint)
         btnTextPaint.color = Color.WHITE
-        btnTextPaint.textSize = 11f * density
-        canvas.drawText(text, rect.centerX(), rect.centerY() + 4.5f * density, btnTextPaint)
+        btnTextPaint.textSize = (11f * density * scale).coerceAtLeast(7f * density)
+        canvas.drawText(text, rect.centerX(), rect.centerY() + btnTextPaint.textSize * 0.38f, btnTextPaint)
     }
 
     /** Express keys vertical sidebar for drawing shortcuts (Undo, Redo, Modifiers, Brush). */
     private fun drawShortcutSidebar(canvas: Canvas, density: Float) {
         if (!showSidebar) return
-        val margin = 14f * density
-        val btnH = 34f * density
-        val btnW = 86f * density
-        val spacing = 6f * density
+        layout.computeSidebar(width.toFloat(), height.toFloat(), density, sidebarExpanded)
+        syncRect(sidebarToggleBtnRect, layout.sidebarToggleBtn)
 
-        val toggleW = if (sidebarExpanded) 86f * density else 78f * density
-        sidebarToggleBtnRect.set(margin, margin + 44f * density, margin + toggleW, margin + 44f * density + btnH)
-
-        canvas.drawRoundRect(sidebarToggleBtnRect, 8f * density, 8f * density, btnPaint)
-        canvas.drawRoundRect(sidebarToggleBtnRect, 8f * density, 8f * density, hudBorderPaint)
+        val toggleRadius = 8f * density * layout.sidebarScale
+        canvas.drawRoundRect(sidebarToggleBtnRect, toggleRadius, toggleRadius, btnPaint)
+        canvas.drawRoundRect(sidebarToggleBtnRect, toggleRadius, toggleRadius, hudBorderPaint)
         val toggleText = if (sidebarExpanded) "◀ KEYS" else "KEYS ▶"
         btnTextPaint.color = Color.WHITE
-        btnTextPaint.textSize = 12f * density
-        canvas.drawText(toggleText, sidebarToggleBtnRect.centerX(), sidebarToggleBtnRect.centerY() + 5f * density, btnTextPaint)
+        btnTextPaint.textSize = (sidebarToggleBtnRect.height() * 0.36f).coerceIn(8f * density, 12f * density)
+        canvas.drawText(toggleText, sidebarToggleBtnRect.centerX(), sidebarToggleBtnRect.centerY() + btnTextPaint.textSize * 0.36f, btnTextPaint)
 
         if (!sidebarExpanded) return
 
-        var top = sidebarToggleBtnRect.bottom + 8f * density
-        val totalHeight = (sidebarItems.size * (btnH + spacing)) + 8f * density
-        sidebarRect.set(margin - 4f * density, top - 4f * density, margin + btnW + 4f * density, top + totalHeight)
-        canvas.drawRoundRect(sidebarRect, 12f * density, 12f * density, hudBgPaint)
-        canvas.drawRoundRect(sidebarRect, 12f * density, 12f * density, hudBorderPaint)
+        syncRect(sidebarRect, layout.sidebarPanel)
+        val panelRadius = 12f * density * layout.sidebarScale
+        canvas.drawRoundRect(sidebarRect, panelRadius, panelRadius, hudBgPaint)
+        canvas.drawRoundRect(sidebarRect, panelRadius, panelRadius, hudBorderPaint)
 
-        for (item in sidebarItems) {
-            item.rect.set(margin, top, margin + btnW, top + btnH)
+        btnTextPaint.textSize = (11f * density * layout.sidebarScale).coerceAtLeast(7f * density)
+        for (i in sidebarItems.indices) {
+            val item = sidebarItems[i]
+            syncRect(item.rect, layout.sidebarButtons[i])
             val fillPaint = if (item.isLatched()) btnActivePaint else btnPaint
-            canvas.drawRoundRect(item.rect, 8f * density, 8f * density, fillPaint)
-            canvas.drawRoundRect(item.rect, 8f * density, 8f * density, hudBorderPaint)
-            btnTextPaint.textSize = 11f * density
-            canvas.drawText(item.label, item.rect.centerX(), item.rect.centerY() + 5f * density, btnTextPaint)
-            top += btnH + spacing
+            canvas.drawRoundRect(item.rect, toggleRadius, toggleRadius, fillPaint)
+            canvas.drawRoundRect(item.rect, toggleRadius, toggleRadius, hudBorderPaint)
+            canvas.drawText(item.label, item.rect.centerX(), item.rect.centerY() + btnTextPaint.textSize * 0.38f, btnTextPaint)
         }
         btnTextPaint.textSize = 26f
     }
@@ -1169,10 +1161,10 @@ class InkOverlayView(context: Context) : View(context) {
     @Suppress("DefaultLocale")
     private fun drawMinimap(canvas: Canvas, density: Float) {
         if (width <= 0 || height <= 0) return
-        val mapW = 180f * density
-        val mapH = mapW * height / width
-        val margin = 20f * density
-        minimapRect.set(width - margin - mapW, height - margin - mapH, width - margin, height - margin)
+        layout.computeMinimap(width.toFloat(), height.toFloat(), density)
+        syncRect(minimapRect, layout.minimap)
+        val mapW = minimapRect.width()
+        val mapH = minimapRect.height()
 
         canvas.drawRoundRect(minimapRect, 8f * density, 8f * density, minimapBgPaint)
         canvas.drawRoundRect(minimapRect, 8f * density, 8f * density, hudBorderPaint)
@@ -1190,7 +1182,7 @@ class InkOverlayView(context: Context) : View(context) {
         minimapViewPaint.strokeWidth = 2f * density
         canvas.drawRect(minimapViewRect, minimapViewPaint)
 
-        btnTextPaint.textSize = 14f * density
+        btnTextPaint.textSize = 13f * density
         canvas.drawText(
             String.format("%.1fx · tap to reset", zoomScale),
             minimapRect.centerX(), minimapRect.top - 8f * density, btnTextPaint
@@ -1200,17 +1192,17 @@ class InkOverlayView(context: Context) : View(context) {
 
     @Suppress("DefaultLocale")
     private fun drawDiagnosticHud(canvas: Canvas, density: Float) {
-        val hudLeft = 24f * density
-        val hudTop = 20f * density
-        val hudW = 420f * density
-        val hudH = 305f * density
+        layout.computeHud(width.toFloat(), height.toFloat(), density)
+        syncRect(hudCardRect, layout.hudCard)
+        val s = density * layout.hudScale
+        val hudLeft = hudCardRect.left
+        val hudTop = hudCardRect.top
 
-        hudCardRect.set(hudLeft, hudTop, hudLeft + hudW, hudTop + hudH)
-        canvas.drawRoundRect(hudCardRect, 16f * density, 16f * density, hudBgPaint)
-        canvas.drawRoundRect(hudCardRect, 16f * density, 16f * density, hudBorderPaint)
+        canvas.drawRoundRect(hudCardRect, 16f * s, 16f * s, hudBgPaint)
+        canvas.drawRoundRect(hudCardRect, 16f * s, 16f * s, hudBorderPaint)
 
-        var curY = hudTop + 32f * density
-        val curX = hudLeft + 20f * density
+        var curY = hudTop + 32f * s
+        val curX = hudLeft + 20f * s
 
         // Header: Link status
         val statusDotColor: Int
@@ -1231,13 +1223,15 @@ class InkOverlayView(context: Context) : View(context) {
         }
 
         hudDotPaint.color = statusDotColor
-        canvas.drawCircle(curX + 6f * density, curY - 10f * density, 6f * density, hudDotPaint)
+        canvas.drawCircle(curX + 6f * s, curY - 10f * s, 6f * s, hudDotPaint)
 
-        textTitlePaint.textSize = 20f * density
+        textTitlePaint.textSize = 20f * s
         textTitlePaint.color = statusDotColor
-        canvas.drawText(statusText, curX + 18f * density, curY - 2f * density, textTitlePaint)
+        canvas.save()
+        canvas.clipRect(hudCardRect.left, hudCardRect.top, hudCardRect.right - 12f * s, hudCardRect.bottom)
+        canvas.drawText(statusText, curX + 18f * s, curY - 2f * s, textTitlePaint)
 
-        curY += 28f * density
+        curY += 28f * s
 
         // Row 1: Tool Type
         val toolStr = when (lastToolType) {
@@ -1247,31 +1241,31 @@ class InkOverlayView(context: Context) : View(context) {
             else -> "IDLE (Ready)"
         }
         textBodyPaint.color = Color.rgb(200, 215, 230)
-        textBodyPaint.textSize = 15f * density
-        textAccentPaint.textSize = 15f * density
+        textBodyPaint.textSize = 15f * s
+        textAccentPaint.textSize = 15f * s
         canvas.drawText("TOOL: ", curX, curY, textBodyPaint)
         textAccentPaint.color = when (lastToolType) {
             MotionEvent.TOOL_TYPE_STYLUS -> colorStylus
             MotionEvent.TOOL_TYPE_ERASER -> colorEraser
             else -> colorFinger
         }
-        canvas.drawText(toolStr, curX + 60f * density, curY, textAccentPaint)
+        canvas.drawText(toolStr, curX + 60f * s, curY, textAccentPaint)
 
-        curY += 24f * density
+        curY += 24f * s
 
         // Row 2: Pressure Bar & Value
         canvas.drawText("PRESSURE: ", curX, curY, textBodyPaint)
         val pressurePct = (lastPressure * 100f).roundToInt()
         val pressureStr = String.format("%.3f (%d%%)", lastPressure, pressurePct)
-        canvas.drawText(pressureStr, curX + 96f * density, curY, textAccentPaint)
+        canvas.drawText(pressureStr, curX + 96f * s, curY, textAccentPaint)
 
         // Visual pressure progress bar
-        val barW = 160f * density
-        val barH = 10f * density
-        val barX = curX + 220f * density
-        val barY = curY - 10f * density
+        val barW = 160f * s
+        val barH = 10f * s
+        val barX = curX + 220f * s
+        val barY = curY - 10f * s
         hudBarBgRect.set(barX, barY, barX + barW, barY + barH)
-        canvas.drawRoundRect(hudBarBgRect, 5f * density, 5f * density, barBgPaint)
+        canvas.drawRoundRect(hudBarBgRect, 5f * s, 5f * s, barBgPaint)
         val fillW = (barW * lastPressure.coerceIn(0f, 1f))
         if (fillW > 0f) {
             barFillPaint.color = when (lastToolType) {
@@ -1279,16 +1273,16 @@ class InkOverlayView(context: Context) : View(context) {
                 else -> colorStylus
             }
             hudBarFillRect.set(barX, barY, barX + fillW, barY + barH)
-            canvas.drawRoundRect(hudBarFillRect, 5f * density, 5f * density, barFillPaint)
+            canvas.drawRoundRect(hudBarFillRect, 5f * s, 5f * s, barFillPaint)
         }
 
-        curY += 24f * density
+        curY += 24f * s
 
         // Row 3: Tilt & Digitizer Rate
         val tiltStr = String.format("TILT: X %+.0f° Y %+.0f° | RATE: %d Hz", lastTiltX, lastTiltY, sampleRateHz)
         canvas.drawText(tiltStr, curX, curY, textBodyPaint)
 
-        curY += 24f * density
+        curY += 24f * s
 
         // Row 4: Streamed packets & USB Roundtrip Latency (RTT)
         val rttMs = rttUs / 1000.0f
@@ -1296,19 +1290,20 @@ class InkOverlayView(context: Context) : View(context) {
         val packetsStr = String.format("INPUT: %,d evts | RTT: %s", packetsSent, rttStr)
         canvas.drawText(packetsStr, curX, curY, textBodyPaint)
 
-        curY += 24f * density
+        curY += 24f * s
 
         // Row 5: Pen & Touch Settings Status
         val modeStr = if (penOnlyMode) "PEN ONLY" else "ALL TOUCH"
         val configStr = String.format("SETTINGS: %s | %s curve | %s barrel", modeStr, pressureCurveName, barrelMappingName)
         canvas.drawText(configStr, curX, curY, textBodyPaint)
 
-        curY += 24f * density
+        curY += 24f * s
 
         // Row 6: Synthetic PC injection status badge
-        textBodyPaint.textSize = 13f * density
+        textBodyPaint.textSize = 13f * s
         textBodyPaint.color = Color.rgb(130, 160, 190)
         canvas.drawText("✨ Windows Synthetic Pen: Open MS Paint / Krita to draw!", curX, curY, textBodyPaint)
+        canvas.restore()
     }
 
     /** Renders the glassmorphic Settings modal dialog (Feature #2). */
@@ -1316,113 +1311,88 @@ class InkOverlayView(context: Context) : View(context) {
         // Dark overlay backdrop
         canvas.drawColor(Color.argb(175, 4, 8, 16))
 
-        val modalW = 560f * density
-        val modalH = 460f * density
-        val modalLeft = (width - modalW) / 2f
-        val modalTop = (height - modalH) / 2f
-        modalCardRect.set(modalLeft, modalTop, modalLeft + modalW, modalTop + modalH)
+        layout.computeSettingsModal(width.toFloat(), height.toFloat(), density)
+        val s = density * layout.modalScale
+        syncRect(modalCardRect, layout.modalCard)
+        syncRect(modalCloseBtnRect, layout.modalCloseBtn)
+        syncRect(modalFps60Rect, layout.modalFps60)
+        syncRect(modalFps90Rect, layout.modalFps90)
+        syncRect(modalFps120Rect, layout.modalFps120)
+        syncRect(modalFps144Rect, layout.modalFps144)
+        syncRect(modalBitrateAutoRect, layout.modalBitrateAuto)
+        syncRect(modalBitrate15Rect, layout.modalBitrate15)
+        syncRect(modalBitrate25Rect, layout.modalBitrate25)
+        syncRect(modalBitrate35Rect, layout.modalBitrate35)
+        syncRect(modalBitrate50Rect, layout.modalBitrate50)
+        syncRect(modalTouchAllRect, layout.modalTouchAll)
+        syncRect(modalTouchPenOnlyRect, layout.modalTouchPenOnly)
+        syncRect(modalTouchScrollRect, layout.modalTouchScroll)
+        syncRect(modalCurveLinearRect, layout.modalCurveLinear)
+        syncRect(modalCurveSoftRect, layout.modalCurveSoft)
+        syncRect(modalCurveFirmRect, layout.modalCurveFirm)
+        syncRect(modalCurveHardRect, layout.modalCurveHard)
+        syncRect(modalApplyBtnRect, layout.modalApplyBtn)
 
-        modalBorderPaint.strokeWidth = 2.5f * density
-        canvas.drawRoundRect(modalCardRect, 20f * density, 20f * density, modalBgPaint)
-        canvas.drawRoundRect(modalCardRect, 20f * density, 20f * density, modalBorderPaint)
+        modalBorderPaint.strokeWidth = 2.5f * s
+        canvas.drawRoundRect(modalCardRect, 20f * s, 20f * s, modalBgPaint)
+        canvas.drawRoundRect(modalCardRect, 20f * s, 20f * s, modalBorderPaint)
 
         // Close button (X)
-        modalCloseBtnRect.set(modalCardRect.right - 54f * density, modalCardRect.top + 8f * density, modalCardRect.right - 8f * density, modalCardRect.top + 54f * density)
-        canvas.drawRoundRect(modalCloseBtnRect, 10f * density, 10f * density, btnPaint)
-        canvas.drawRoundRect(modalCloseBtnRect, 10f * density, 10f * density, hudBorderPaint)
+        canvas.drawRoundRect(modalCloseBtnRect, 10f * s, 10f * s, btnPaint)
+        canvas.drawRoundRect(modalCloseBtnRect, 10f * s, 10f * s, hudBorderPaint)
         btnTextPaint.color = Color.WHITE
-        btnTextPaint.textSize = 16f * density
-        canvas.drawText("✕", modalCloseBtnRect.centerX(), modalCloseBtnRect.centerY() + 6f * density, btnTextPaint)
-        btnTextPaint.textSize = 12f * density
+        btnTextPaint.textSize = 16f * s
+        canvas.drawText("✕", modalCloseBtnRect.centerX(), modalCloseBtnRect.centerY() + 6f * s, btnTextPaint)
 
         // Title
-        modalHeaderPaint.textSize = 20f * density
-        canvas.drawText("⚙ XDisplay Stream & Input Settings", modalCardRect.left + 24f * density, modalCardRect.top + 34f * density, modalHeaderPaint)
+        modalHeaderPaint.textSize = 20f * s
+        canvas.drawText("⚙ XDisplay Stream & Input Settings", modalCardRect.left + 24f * s, modalCardRect.top + 34f * s, modalHeaderPaint)
 
-        var curY = modalCardRect.top + 60f * density
-        modalLabelPaint.textSize = 13f * density
+        modalLabelPaint.textSize = 12.5f * s
+        val contentLeft = modalCardRect.left + 24f * s
 
         // Section 1: Target Refresh Rate (FPS)
-        canvas.drawText("TARGET REFRESH RATE (FPS)", modalCardRect.left + 24f * density, curY, modalLabelPaint)
-        curY += 10f * density
-        val chipH = 34f * density
-        val chipW = 90f * density
-        val chipSpacing = 10f * density
-
-        modalFps60Rect.set(modalCardRect.left + 24f * density, curY, modalCardRect.left + 24f * density + chipW, curY + chipH)
-        modalFps90Rect.set(modalFps60Rect.right + chipSpacing, curY, modalFps60Rect.right + chipSpacing + chipW, curY + chipH)
-        modalFps120Rect.set(modalFps90Rect.right + chipSpacing, curY, modalFps90Rect.right + chipSpacing + chipW, curY + chipH)
-
-        drawChip(canvas, modalFps60Rect, "60 Hz", selectedFps == 60, density)
-        drawChip(canvas, modalFps90Rect, "90 Hz", selectedFps == 90, density)
-        drawChip(canvas, modalFps120Rect, "120 Hz", selectedFps == 120, density)
-
-        curY += chipH + 20f * density
+        canvas.drawText("TARGET REFRESH RATE (FPS)", contentLeft, modalFps60Rect.top - 8f * s, modalLabelPaint)
+        drawChip(canvas, modalFps60Rect, "60 Hz", selectedFps == 60, s)
+        drawChip(canvas, modalFps90Rect, "90 Hz", selectedFps == 90, s)
+        drawChip(canvas, modalFps120Rect, "120 Hz", selectedFps == 120, s)
+        drawChip(canvas, modalFps144Rect, "144 Hz", selectedFps == 144, s)
 
         // Section 2: Video Bitrate
-        canvas.drawText("VIDEO BITRATE (QUALITY)", modalCardRect.left + 24f * density, curY, modalLabelPaint)
-        curY += 10f * density
-        val bitChipW = 94f * density
-        modalBitrateAutoRect.set(modalCardRect.left + 24f * density, curY, modalCardRect.left + 24f * density + bitChipW, curY + chipH)
-        modalBitrate15Rect.set(modalBitrateAutoRect.right + chipSpacing, curY, modalBitrateAutoRect.right + chipSpacing + bitChipW, curY + chipH)
-        modalBitrate25Rect.set(modalBitrate15Rect.right + chipSpacing, curY, modalBitrate15Rect.right + chipSpacing + bitChipW, curY + chipH)
-        modalBitrate35Rect.set(modalBitrate25Rect.right + chipSpacing, curY, modalBitrate25Rect.right + chipSpacing + bitChipW, curY + chipH)
-        modalBitrate50Rect.set(modalBitrate35Rect.right + chipSpacing, curY, modalBitrate35Rect.right + chipSpacing + bitChipW, curY + chipH)
-
-        drawChip(canvas, modalBitrateAutoRect, "AUTO", selectedBitrateKbps == BITRATE_AUTO, density)
-        drawChip(canvas, modalBitrate15Rect, "15 Mbps", selectedBitrateKbps == 15000, density)
-        drawChip(canvas, modalBitrate25Rect, "25 Mbps", selectedBitrateKbps == 25000, density)
-        drawChip(canvas, modalBitrate35Rect, "35 Mbps", selectedBitrateKbps == 35000, density)
-        drawChip(canvas, modalBitrate50Rect, "50 Mbps", selectedBitrateKbps == 50000, density)
-
-        curY += chipH + 20f * density
+        canvas.drawText("VIDEO BITRATE (QUALITY)", contentLeft, modalBitrateAutoRect.top - 8f * s, modalLabelPaint)
+        drawChip(canvas, modalBitrateAutoRect, "AUTO", selectedBitrateKbps == BITRATE_AUTO, s)
+        drawChip(canvas, modalBitrate15Rect, "15 Mbps", selectedBitrateKbps == 15000, s)
+        drawChip(canvas, modalBitrate25Rect, "25 Mbps", selectedBitrateKbps == 25000, s)
+        drawChip(canvas, modalBitrate35Rect, "35 Mbps", selectedBitrateKbps == 35000, s)
+        drawChip(canvas, modalBitrate50Rect, "50 Mbps", selectedBitrateKbps == 50000, s)
 
         // Section 3: Touch & Gesture Mode
-        canvas.drawText("TOUCH & GESTURE MODE", modalCardRect.left + 24f * density, curY, modalLabelPaint)
-        curY += 10f * density
-        val touchChipW = 135f * density
-        modalTouchAllRect.set(modalCardRect.left + 24f * density, curY, modalCardRect.left + 24f * density + touchChipW, curY + chipH)
-        modalTouchPenOnlyRect.set(modalTouchAllRect.right + chipSpacing, curY, modalTouchAllRect.right + chipSpacing + touchChipW, curY + chipH)
-        modalTouchScrollRect.set(modalTouchPenOnlyRect.right + chipSpacing, curY, modalTouchPenOnlyRect.right + chipSpacing + touchChipW, curY + chipH)
-
-        drawChip(canvas, modalTouchAllRect, "TOUCH + PEN 🖐", currentTouchMode == TouchMode.ALL_TOUCH, density)
-        drawChip(canvas, modalTouchPenOnlyRect, "PEN ONLY 🖊", currentTouchMode == TouchMode.PEN_ONLY, density)
-        drawChip(canvas, modalTouchScrollRect, "2F SCROLL 📜", currentTouchMode == TouchMode.TWO_FINGER_SCROLL, density)
-
-        curY += chipH + 20f * density
+        canvas.drawText("TOUCH & GESTURE MODE", contentLeft, modalTouchAllRect.top - 8f * s, modalLabelPaint)
+        drawChip(canvas, modalTouchAllRect, "TOUCH + PEN 🖐", currentTouchMode == TouchMode.ALL_TOUCH, s)
+        drawChip(canvas, modalTouchPenOnlyRect, "PEN ONLY 🖊", currentTouchMode == TouchMode.PEN_ONLY, s)
+        drawChip(canvas, modalTouchScrollRect, "2F SCROLL 📜", currentTouchMode == TouchMode.TWO_FINGER_SCROLL, s)
 
         // Section 4: Pressure Curve
-        canvas.drawText("PRESSURE CURVE", modalCardRect.left + 24f * density, curY, modalLabelPaint)
-        curY += 10f * density
-        val curveChipW = 90f * density
-        modalCurveLinearRect.set(modalCardRect.left + 24f * density, curY, modalCardRect.left + 24f * density + curveChipW, curY + chipH)
-        modalCurveSoftRect.set(modalCurveLinearRect.right + chipSpacing, curY, modalCurveLinearRect.right + chipSpacing + curveChipW, curY + chipH)
-        modalCurveFirmRect.set(modalCurveSoftRect.right + chipSpacing, curY, modalCurveSoftRect.right + chipSpacing + curveChipW, curY + chipH)
-        modalCurveHardRect.set(modalCurveFirmRect.right + chipSpacing, curY, modalCurveFirmRect.right + chipSpacing + curveChipW, curY + chipH)
-
-        drawChip(canvas, modalCurveLinearRect, "LINEAR", pressureCurveName == "LINEAR", density)
-        drawChip(canvas, modalCurveSoftRect, "SOFT", pressureCurveName == "SOFT", density)
-        drawChip(canvas, modalCurveFirmRect, "FIRM", pressureCurveName == "FIRM", density)
-        drawChip(canvas, modalCurveHardRect, "HARD", pressureCurveName == "HARD", density)
-
-        curY += chipH + 26f * density
+        canvas.drawText("PRESSURE CURVE", contentLeft, modalCurveLinearRect.top - 8f * s, modalLabelPaint)
+        drawChip(canvas, modalCurveLinearRect, "LINEAR", pressureCurveName == "LINEAR", s)
+        drawChip(canvas, modalCurveSoftRect, "SOFT", pressureCurveName == "SOFT", s)
+        drawChip(canvas, modalCurveFirmRect, "FIRM", pressureCurveName == "FIRM", s)
+        drawChip(canvas, modalCurveHardRect, "HARD", pressureCurveName == "HARD", s)
 
         // Bottom Action Button: APPLY STREAM SETTINGS
-        val applyW = modalW - 48f * density
-        val applyH = 42f * density
-        modalApplyBtnRect.set(modalCardRect.left + 24f * density, curY, modalCardRect.left + 24f * density + applyW, curY + applyH)
-        modalApplyTextPaint.textSize = 15f * density
-        canvas.drawRoundRect(modalApplyBtnRect, 10f * density, 10f * density, modalApplyPaint)
+        modalApplyTextPaint.textSize = 15f * s
+        canvas.drawRoundRect(modalApplyBtnRect, 10f * s, 10f * s, modalApplyPaint)
         val bitrateLabel = if (selectedBitrateKbps == BITRATE_AUTO) "auto bitrate" else "${selectedBitrateKbps / 1000} Mbps"
-        canvas.drawText("APPLY STREAM SETTINGS ⚡ ($selectedFps Hz @ $bitrateLabel)", modalApplyBtnRect.centerX(), modalApplyBtnRect.centerY() + 6f * density, modalApplyTextPaint)
+        canvas.drawText("APPLY STREAM SETTINGS ⚡ ($selectedFps Hz @ $bitrateLabel)", modalApplyBtnRect.centerX(), modalApplyBtnRect.centerY() + 5.5f * s, modalApplyTextPaint)
     }
 
-    private fun drawChip(canvas: Canvas, rect: RectF, text: String, isSelected: Boolean, density: Float) {
+    private fun drawChip(canvas: Canvas, rect: RectF, text: String, isSelected: Boolean, scalePx: Float) {
         val bgPaint = if (isSelected) btnActivePaint else btnPaint
-        canvas.drawRoundRect(rect, 8f * density, 8f * density, bgPaint)
-        canvas.drawRoundRect(rect, 8f * density, 8f * density, hudBorderPaint)
+        canvas.drawRoundRect(rect, 8f * scalePx, 8f * scalePx, bgPaint)
+        canvas.drawRoundRect(rect, 8f * scalePx, 8f * scalePx, hudBorderPaint)
         btnTextPaint.color = if (isSelected) Color.WHITE else Color.rgb(200, 220, 240)
-        canvas.drawText(text, rect.centerX(), rect.centerY() + 5f * density, btnTextPaint)
+        btnTextPaint.textSize = 11f * scalePx
+        canvas.drawText(text, rect.centerX(), rect.centerY() + 4.5f * scalePx, btnTextPaint)
     }
 
     private fun drawHardwareCursor(canvas: Canvas, density: Float) {
@@ -1514,6 +1484,9 @@ class InkOverlayView(context: Context) : View(context) {
         // Deep obsidian midnight background
         canvas.drawColor(Color.rgb(10, 14, 23))
 
+        val scale = layout.computeLandingScale(w, h, density)
+        val s = density * scale
+
         val centerX = w / 2f
         val centerY = h / 2f
 
@@ -1521,41 +1494,41 @@ class InkOverlayView(context: Context) : View(context) {
         val pulse = (kotlin.math.sin(now / 350.0) * 0.5 + 0.5).toFloat()
 
         // Glowing ambient pulse ring in the center
-        val ringRadius = (54f + pulse * 14f) * density
+        val ringRadius = (54f + pulse * 14f) * s
         val ringAlpha = (40 + (1f - pulse) * 120).roundToInt().coerceIn(0, 255)
         landingRingPaint.color = Color.argb(ringAlpha, 0, 240, 255)
         landingRingPaint.style = Paint.Style.STROKE
-        landingRingPaint.strokeWidth = 2.5f * density
-        canvas.drawCircle(centerX, centerY - 60f * density, ringRadius, landingRingPaint)
+        landingRingPaint.strokeWidth = 2.5f * s
+        canvas.drawCircle(centerX, centerY - 60f * s, ringRadius, landingRingPaint)
 
         // Core icon: Stylized Monitor / Tablet
-        val iconW = 64f * density
-        val iconH = 44f * density
+        val iconW = 64f * s
+        val iconH = 44f * s
         val iconLeft = centerX - iconW / 2f
-        val iconTop = centerY - 60f * density - iconH / 2f
+        val iconTop = centerY - 60f * s - iconH / 2f
         landingIconRect.set(iconLeft, iconTop, iconLeft + iconW, iconTop + iconH)
 
         landingIconPaint.color = Color.argb(220, 16, 26, 42)
         landingIconPaint.style = Paint.Style.FILL
-        canvas.drawRoundRect(landingIconRect, 8f * density, 8f * density, landingIconPaint)
+        canvas.drawRoundRect(landingIconRect, 8f * s, 8f * s, landingIconPaint)
 
         landingIconPaint.color = Color.rgb(0, 240, 255)
         landingIconPaint.style = Paint.Style.STROKE
-        landingIconPaint.strokeWidth = 2.5f * density
-        canvas.drawRoundRect(landingIconRect, 8f * density, 8f * density, landingIconPaint)
+        landingIconPaint.strokeWidth = 2.5f * s
+        canvas.drawRoundRect(landingIconRect, 8f * s, 8f * s, landingIconPaint)
 
         // Stand / base
-        canvas.drawLine(centerX, iconTop + iconH, centerX, iconTop + iconH + 10f * density, landingIconPaint)
-        canvas.drawLine(centerX - 16f * density, iconTop + iconH + 10f * density, centerX + 16f * density, iconTop + iconH + 10f * density, landingIconPaint)
+        canvas.drawLine(centerX, iconTop + iconH, centerX, iconTop + iconH + 10f * s, landingIconPaint)
+        canvas.drawLine(centerX - 16f * s, iconTop + iconH + 10f * s, centerX + 16f * s, iconTop + iconH + 10f * s, landingIconPaint)
 
         // App Brand Title
-        landingTitlePaint.textSize = 34f * density
-        canvas.drawText("X D I S P L A Y", centerX, centerY + 30f * density, landingTitlePaint)
+        landingTitlePaint.textSize = 34f * s
+        canvas.drawText("X D I S P L A Y", centerX, centerY + 30f * s, landingTitlePaint)
 
         // Subtitle
-        landingSubPaint.textSize = 13f * density
+        landingSubPaint.textSize = 13f * s
         landingSubPaint.color = Color.rgb(0, 240, 255)
-        canvas.drawText("LOW-LATENCY SECOND SCREEN", centerX, centerY + 52f * density, landingSubPaint)
+        canvas.drawText("LOW-LATENCY SECOND SCREEN", centerX, centerY + 52f * s, landingSubPaint)
 
         val isConnecting = (linkStatus == NativeEngine.STATUS_CONNECTING)
         val statusText = when {
@@ -1564,53 +1537,53 @@ class InkOverlayView(context: Context) : View(context) {
             isUsbLink -> "🔌 WAITING FOR USB CONNECTION"
             else -> "📡 RECONNECTING TO $targetLabel..."
         }
-        landingStatusTextPaint.textSize = 12f * density
+        landingStatusTextPaint.textSize = 12f * s
 
         // Connection status badge, sized to its text (long PC names) but never wider than the screen.
-        val badgeW = (landingStatusTextPaint.measureText(statusText) + 52f * density)
-            .coerceIn(220f * density, width - 32f * density)
-        val badgeH = 38f * density
+        val badgeW = (landingStatusTextPaint.measureText(statusText) + 52f * s)
+            .coerceIn(220f * s, (width - 32f * density).coerceAtLeast(160f))
+        val badgeH = 38f * s
         landingBadgeRect.set(
             centerX - badgeW / 2f,
-            centerY + 78f * density,
+            centerY + 78f * s,
             centerX + badgeW / 2f,
-            centerY + 78f * density + badgeH
+            centerY + 78f * s + badgeH
         )
         val statusColor = if (isConnecting) Color.rgb(255, 184, 0) else Color.rgb(0, 240, 255)
 
         landingBadgePaint.color = Color.argb(190, 18, 25, 38)
         landingBadgePaint.style = Paint.Style.FILL
-        canvas.drawRoundRect(landingBadgeRect, 19f * density, 19f * density, landingBadgePaint)
+        canvas.drawRoundRect(landingBadgeRect, 19f * s, 19f * s, landingBadgePaint)
 
         landingBadgePaint.color = Color.argb(120, 0, 240, 255)
         landingBadgePaint.style = Paint.Style.STROKE
-        landingBadgePaint.strokeWidth = 1.5f * density
-        canvas.drawRoundRect(landingBadgeRect, 19f * density, 19f * density, landingBadgePaint)
+        landingBadgePaint.strokeWidth = 1.5f * s
+        canvas.drawRoundRect(landingBadgeRect, 19f * s, 19f * s, landingBadgePaint)
 
         // Status indicator dot
         landingBadgePaint.style = Paint.Style.FILL
         landingBadgePaint.color = statusColor
-        canvas.drawCircle(centerX - badgeW / 2f + 20f * density, landingBadgeRect.centerY(), 5f * density, landingBadgePaint)
+        canvas.drawCircle(centerX - badgeW / 2f + 20f * s, landingBadgeRect.centerY(), 5f * s, landingBadgePaint)
 
         canvas.save()
-        canvas.clipRect(landingBadgeRect.left, landingBadgeRect.top, landingBadgeRect.right - 14f * density, landingBadgeRect.bottom)
-        canvas.drawText(statusText, centerX - badgeW / 2f + 32f * density, landingBadgeRect.centerY() + 4.5f * density, landingStatusTextPaint)
+        canvas.clipRect(landingBadgeRect.left, landingBadgeRect.top, landingBadgeRect.right - 14f * s, landingBadgeRect.bottom)
+        canvas.drawText(statusText, centerX - badgeW / 2f + 32f * s, landingBadgeRect.centerY() + 4.5f * s, landingStatusTextPaint)
         canvas.restore()
 
         // A new tablet on USB waits for the user to approve it at the PC.
         if (isConnecting && isUsbLink) {
-            landingSubPaint.textSize = 11f * density
+            landingSubPaint.textSize = 11f * s
             landingSubPaint.color = Color.rgb(170, 185, 205)
-            canvas.drawText("First time on this PC? Choose Yes in the prompt on the PC.", centerX, landingBadgeRect.bottom + 18f * density, landingSubPaint)
+            canvas.drawText("First time on this PC? Choose Yes in the prompt on the PC.", centerX, landingBadgeRect.bottom + 18f * s, landingSubPaint)
         }
 
         // Device specifications footer chips
-        val chipY = centerY + 145f * density
+        val chipY = centerY + 145f * s
         val chipText1 = "🖥  ${width} × ${height}"
-        val chipText2 = "⚡ HEVC / H.264 hardware decoding"
+        val chipText2 = if (supportsHardwareHevc) "⚡ HEVC / H.264 hardware decoding" else "⚡ H.264 hardware decoding"
         val chipText3 = "🖊  Pen pressure & tilt"
 
-        landingTipPaint.textSize = 11f * density
+        landingTipPaint.textSize = 11f * s
         landingTipPaint.color = Color.rgb(140, 165, 195)
         canvas.drawText("$chipText1   ·   $chipText2   ·   $chipText3", centerX, chipY, landingTipPaint)
 
@@ -1620,7 +1593,7 @@ class InkOverlayView(context: Context) : View(context) {
             isUsbLink -> "Connect the USB cable to a Windows PC running XDisplay to start"
             else -> "Make sure XDisplay is running on the PC and this device is on the same Wi-Fi"
         }
-        canvas.drawText(hint, centerX, chipY + 22f * density, landingTipPaint)
+        canvas.drawText(hint, centerX, chipY + 22f * s, landingTipPaint)
     }
 }
 

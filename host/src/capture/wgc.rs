@@ -268,11 +268,15 @@ impl EncoderState {
         };
         match create_video_encoder_with_codec(codec, width, height, fps, bitrate, dev) {
             Ok(enc) => {
-                info!("Encoder for {:?} {}x{} @ {}Hz ({} kbps): {}", codec, width, height, fps, bitrate / 1000, enc.name());
+                let actual_codec = enc.codec();
+                info!(
+                    "Encoder for {:?} (requested {:?}) {}x{} @ {}Hz ({} kbps): {}",
+                    actual_codec, codec, width, height, fps, bitrate / 1000, enc.name()
+                );
                 self.encoder_device = if enc.uses_gpu_input() { device_raw } else { 0 };
                 self.encoder = Some(enc);
                 self.encoder_size = size;
-                self.encoder_codec = Some(codec);
+                self.encoder_codec = Some(actual_codec);
                 self.encoder_fps = fps;
                 self.encoder_bitrate = bitrate;
                 self.wire_bitrate = bitrate;
@@ -684,6 +688,15 @@ impl GraphicsCaptureApiHandler for ScreenCaptureHandler {
         ) {
             return Ok(());
         }
+        if let Some(actual_codec) = state.encoder_codec {
+            if actual_codec != active_codec {
+                warn!("Encoder fell back from {:?} to {:?}; notifying client", active_codec, actual_codec);
+                *self.shared.active_codec.lock().unwrap_or_else(|e| e.into_inner()) = actual_codec;
+                *self.shared.latest_idr.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                self.shared.codec_changed.store(true, Ordering::Relaxed);
+                self.shared.request_idr.store(true, Ordering::Relaxed);
+            }
+        }
 
         let gpu = state.encoder.as_ref().is_some_and(|e| e.uses_gpu_input());
         state.last_frame_at = captured_at;
@@ -1064,6 +1077,9 @@ mod rate_cap_tests {
             Ok(Vec::new())
         }
         fn force_intra_frame(&mut self) {}
+        fn codec(&self) -> VideoCodec {
+            VideoCodec::H264
+        }
         fn set_bitrate(&mut self, _: u32) -> bool {
             true
         }

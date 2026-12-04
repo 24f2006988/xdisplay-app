@@ -146,6 +146,8 @@ fn check(name: &str, ok: bool) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     std::env::set_var("XDISPLAY_NO_DISPLAY_CHANGES", "1");
+    // Never click, draw or type on the user's desktop.
+    std::env::set_var("XDISPLAY_NO_INPUT_INJECTION", "1");
     println!("== XDisplay Independent Scenario Suite ==");
 
     let Some(lan_ip) = lan_addresses().into_iter().next() else {

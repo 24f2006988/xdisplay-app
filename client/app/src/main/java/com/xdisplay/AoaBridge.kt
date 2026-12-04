@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class AoaBridge(
     usbManager: UsbManager,
-    val accessory: UsbAccessory
+    val accessory: UsbAccessory,
+    private val onClosed: (() -> Unit)? = null
 ) : AutoCloseable {
 
     companion object {
@@ -140,5 +141,6 @@ class AoaBridge(
         closeQuietly(usbIn)
         closeQuietly(usbOut)
         closeQuietly(pfd)
+        onClosed?.let { cb -> runCatching { cb() } }
     }
 }

@@ -422,9 +422,25 @@ fn apply_hello(shared: &HostShared, hello: &ClientHello, link_kind: LinkKind) ->
         *d
     };
 
-    // Stream at the rate the virtual monitor runs at (the tablet's panel rate), so frames are
-    // produced on the same clock the panel refreshes on.
-    shared.target_fps.store(active_disp.stream_fps(), Ordering::Relaxed);
+    // Stream at the rate the virtual monitor runs at (the tablet's panel rate), capped to the
+    // tablet decoder's reported pixel rate (with 15% headroom) so budget SoCs are not overloaded.
+    let (stream_w, stream_h) = active_disp.stream_size();
+    let mut target_fps = active_disp.stream_fps();
+    let pixels = (stream_w as u64).saturating_mul(stream_h as u64);
+    if hello.max_decoding_pixel_rate > 0 && pixels > 0 {
+        let max_rate_with_headroom = (hello.max_decoding_pixel_rate as u64).saturating_mul(115) / 100;
+        if pixels.saturating_mul(target_fps as u64) > max_rate_with_headroom {
+            let max_fps_by_decoder = ((hello.max_decoding_pixel_rate as u64) / pixels).clamp(30, 144) as u32;
+            if max_fps_by_decoder < target_fps {
+                info!(
+                    "Capping stream FPS from {} to {} for {}'s decoder pixel rate ({} Mpx/s)",
+                    target_fps, max_fps_by_decoder, hello.device_name, hello.max_decoding_pixel_rate / 1_000_000
+                );
+                target_fps = max_fps_by_decoder;
+            }
+        }
+    }
+    shared.target_fps.store(target_fps, Ordering::Relaxed);
 
     let tablet_ratio = hello.screen_width as f32 / hello.screen_height.max(1) as f32;
     let current_ratio = active_disp.width as f32 / active_disp.height.max(1) as f32;
@@ -719,6 +735,16 @@ async fn send_loop(
                     error!("Capture pipeline closed the video channel");
                     break;
                 };
+
+                if shared.codec_changed.swap(false, Ordering::Relaxed) {
+                    let disp = *shared.display.lock().unwrap_or_else(|e| e.into_inner());
+                    let actual_codec = *shared.active_codec.lock().unwrap_or_else(|e| e.into_inner());
+                    let updated_cfg = ControlMessage::ServerConfig(stream_config(&shared, &disp, actual_codec));
+                    if let Err(e) = send_control(&mut writer, &mut ctrl_seq, &updated_cfg).await {
+                        warn!("Error writing updated codec ServerConfig: {}", e);
+                        break;
+                    }
+                }
 
                 let mut flag = flags::NONE;
                 if pkt.is_config {

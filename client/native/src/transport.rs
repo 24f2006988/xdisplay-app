@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -186,8 +186,14 @@ pub struct TransportClient {
     decoder: Arc<Mutex<Option<MediaCodecDecoder>>>,
     /// Stream size announced by the host in `ServerConfig`; the decoder is configured with it.
     stream_size: Arc<Mutex<(u32, u32)>>,
+    /// Stream size confirmed by the host for the current session (`(0, 0)` before `ServerConfig`).
+    negotiated_stream_size: Arc<Mutex<(u32, u32)>>,
+    /// Target FPS announced by the host in `ServerConfig` (passed as decoder operating-rate hint).
+    stream_fps: Arc<AtomicU32>,
     /// Active video codec agreed upon with the host.
     active_codec: Arc<Mutex<VideoCodec>>,
+    /// Hardware decoder capabilities reported by Android (`supports_hw_hevc`, `max_pixel_rate`).
+    device_capabilities: Arc<Mutex<Option<(bool, u32)>>>,
     /// Latest decoupled hardware cursor state received from host (lock-free atomic).
     cursor_state: Arc<AtomicCursorState>,
     /// Set whenever the decoder cannot make progress without an IDR (fresh decoder,
@@ -339,6 +345,7 @@ fn init_decoder_locked(
     win_guard: &Option<NativeWindowHolder>,
     dec_guard: &mut Option<MediaCodecDecoder>,
     stream_size: &Mutex<(u32, u32)>,
+    stream_fps: &AtomicU32,
     active_codec: &Mutex<VideoCodec>,
     need_idr: &AtomicBool,
     outbox: &Outbox,
@@ -346,26 +353,19 @@ fn init_decoder_locked(
     *dec_guard = None;
     let Some(win) = win_guard.as_ref() else { return };
     let (w, h) = stream_size.lock().map(|s| *s).unwrap_or(DEFAULT_STREAM_SIZE);
+    let fps = stream_fps.load(Ordering::Relaxed).clamp(30, 144);
     let codec = active_codec.lock().map(|c| *c).unwrap_or(VideoCodec::H264);
     let mime = if codec == VideoCodec::Hevc { "video/hevc" } else { "video/avc" };
 
-    match unsafe { MediaCodecDecoder::new(mime, w, h, win.0) } {
+    match unsafe { MediaCodecDecoder::new(mime, w, h, fps, win.0) } {
         Ok(dec) => {
-            log::info!("MediaCodecDecoder ({}) ready for {}x{} live stream", mime, w, h);
+            log::info!("MediaCodecDecoder ({}) ready for {}x{} @ {}Hz live stream", mime, w, h, fps);
             *dec_guard = Some(dec);
             need_idr.store(true, Ordering::Relaxed);
             outbox.wake();
         }
         Err(e) => {
-            log::error!("Failed to create MediaCodecDecoder for {}: {}", mime, e);
-            if codec == VideoCodec::Hevc {
-                log::info!("Falling back to video/avc baseline hardware decoder");
-                if let Ok(dec) = unsafe { MediaCodecDecoder::new("video/avc", w, h, win.0) } {
-                    *dec_guard = Some(dec);
-                    need_idr.store(true, Ordering::Relaxed);
-                    outbox.wake();
-                }
-            }
+            log::error!("Failed to create MediaCodecDecoder for {} ({}x{} @ {}Hz): {}", mime, w, h, fps, e);
         }
     }
 }
@@ -376,13 +376,14 @@ fn rebuild_decoder(
     surface_window: &Mutex<Option<NativeWindowHolder>>,
     decoder: &Mutex<Option<MediaCodecDecoder>>,
     stream_size: &Mutex<(u32, u32)>,
+    stream_fps: &AtomicU32,
     active_codec: &Mutex<VideoCodec>,
     need_idr: &AtomicBool,
     outbox: &Outbox,
 ) {
     let Ok(win_guard) = surface_window.lock() else { return };
     let Ok(mut dec_guard) = decoder.lock() else { return };
-    init_decoder_locked(&win_guard, &mut dec_guard, stream_size, active_codec, need_idr, outbox);
+    init_decoder_locked(&win_guard, &mut dec_guard, stream_size, stream_fps, active_codec, need_idr, outbox);
 }
 
 impl TransportClient {
@@ -398,7 +399,10 @@ impl TransportClient {
             surface_window: Arc::new(Mutex::new(None)),
             decoder: Arc::new(Mutex::new(None)),
             stream_size: Arc::new(Mutex::new(DEFAULT_STREAM_SIZE)),
+            negotiated_stream_size: Arc::new(Mutex::new((0, 0))),
+            stream_fps: Arc::new(AtomicU32::new(60)),
             active_codec: Arc::new(Mutex::new(VideoCodec::H264)),
+            device_capabilities: Arc::new(Mutex::new(None)),
             cursor_state: Arc::new(AtomicCursorState::default()),
             need_idr: Arc::new(AtomicBool::new(false)),
             config_gen: Arc::new(AtomicU64::new(0)),
@@ -406,6 +410,16 @@ impl TransportClient {
             new_credential: Arc::new(Mutex::new(None)),
             host_name: Arc::new(Mutex::new(String::new())),
         }
+    }
+
+    pub fn set_device_capabilities(&self, supports_hw_hevc: bool, max_decoding_pixel_rate: u32) {
+        if let Ok(mut caps) = self.device_capabilities.lock() {
+            *caps = Some((supports_hw_hevc, max_decoding_pixel_rate.max(60_000_000)));
+        }
+    }
+
+    pub fn get_stream_size(&self) -> (u32, u32) {
+        self.negotiated_stream_size.lock().map(|s| *s).unwrap_or((0, 0))
     }
 
     #[cfg(target_os = "android")]
@@ -421,15 +435,15 @@ impl TransportClient {
             }
         }
         if let Some(new_win) = window {
-            unsafe {
-                ndk_sys::ANativeWindow_acquire(new_win);
-            }
+            // `ANativeWindow_fromSurface` in `lib.rs` already returns an owned reference (+1
+            // refcount), so transferring ownership into `NativeWindowHolder` needs no extra acquire.
             *win_guard = Some(NativeWindowHolder(new_win));
             log::info!("Surface window set, re-initializing MediaCodecDecoder");
             init_decoder_locked(
                 &win_guard,
                 &mut dec_guard,
                 &self.stream_size,
+                &self.stream_fps,
                 &self.active_codec,
                 &self.need_idr,
                 &self.outbox,
@@ -467,7 +481,10 @@ impl TransportClient {
             surface_window: self.surface_window.clone(),
             decoder: self.decoder.clone(),
             stream_size: self.stream_size.clone(),
+            negotiated_stream_size: self.negotiated_stream_size.clone(),
+            stream_fps: self.stream_fps.clone(),
             active_codec: self.active_codec.clone(),
+            device_capabilities: self.device_capabilities.clone(),
             cursor_state: self.cursor_state.clone(),
             need_idr: self.need_idr.clone(),
             config_gen: self.config_gen.clone(),
@@ -494,6 +511,9 @@ impl TransportClient {
             let mut cfg = self.config.lock().unwrap_or_else(|e| e.into_inner());
             *cfg = None;
             self.config_gen.fetch_add(1, Ordering::SeqCst);
+        }
+        if let Ok(mut s) = self.negotiated_stream_size.lock() {
+            *s = (0, 0);
         }
         self.cursor_state.hide();
         self.status.store(STATUS_DISCONNECTED, Ordering::SeqCst);
@@ -576,7 +596,10 @@ struct Link {
     surface_window: Arc<Mutex<Option<NativeWindowHolder>>>,
     decoder: Arc<Mutex<Option<MediaCodecDecoder>>>,
     stream_size: Arc<Mutex<(u32, u32)>>,
+    negotiated_stream_size: Arc<Mutex<(u32, u32)>>,
+    stream_fps: Arc<AtomicU32>,
     active_codec: Arc<Mutex<VideoCodec>>,
+    device_capabilities: Arc<Mutex<Option<(bool, u32)>>>,
     cursor_state: Arc<AtomicCursorState>,
     need_idr: Arc<AtomicBool>,
     config_gen: Arc<AtomicU64>,
@@ -665,8 +688,14 @@ impl Link {
             let _ = stream.set_read_timeout(Some(read_timeout));
 
             log::info!("Connected to {}; authenticating...", addr_str);
+            let (hw_hevc, max_pixel_rate) = self
+                .device_capabilities
+                .lock()
+                .ok()
+                .and_then(|g| *g)
+                .unwrap_or_else(|| (supports_hardware_hevc(), 250_000_000));
             let mut supported_codecs = Vec::with_capacity(2);
-            if supports_hardware_hevc() {
+            if hw_hevc {
                 supported_codecs.push(VideoCodec::Hevc);
             }
             supported_codecs.push(VideoCodec::H264);
@@ -676,7 +705,7 @@ impl Link {
                 screen_width: config.screen_width,
                 screen_height: config.screen_height,
                 max_refresh_rate: config.max_refresh_rate,
-                max_decoding_pixel_rate: 250_000_000,
+                max_decoding_pixel_rate: max_pixel_rate,
                 dpi: config.dpi,
                 supported_codecs,
                 supports_stylus: config.supports_stylus,
@@ -738,7 +767,10 @@ impl Link {
             // Clear stale queued inputs/cursor from any previous session and synchronize the
             // decoder on an IDR before accepting video from this new connection.
             self.outbox.clear_session_inputs();
-            self.cursor_state.hide();
+            if let Ok(mut s) = self.negotiated_stream_size.lock() {
+            *s = (0, 0);
+        }
+        self.cursor_state.hide();
             if let Ok(mut dec_guard) = self.decoder.lock() {
                 if let Some(dec) = dec_guard.as_mut() {
                     dec.reset_for_new_session();
@@ -755,7 +787,10 @@ impl Link {
 
             let _ = tx.stream.shutdown(Shutdown::Both);
             let _ = rx_handle.join();
-            self.cursor_state.hide();
+            if let Ok(mut s) = self.negotiated_stream_size.lock() {
+            *s = (0, 0);
+        }
+        self.cursor_state.hide();
             if self.config_gen.load(Ordering::SeqCst) == generation {
                 if self.status.load(Ordering::SeqCst) == STATUS_CONNECTED {
                     self.status.store(STATUS_DISCONNECTED, Ordering::SeqCst);
@@ -811,6 +846,9 @@ impl Link {
         let rx_rtt = self.last_rtt.clone();
         #[allow(unused_variables)]
         let rx_stream_size = self.stream_size.clone();
+        let rx_negotiated_size = self.negotiated_stream_size.clone();
+        #[allow(unused_variables)]
+        let rx_stream_fps = self.stream_fps.clone();
         #[allow(unused_variables)]
         let rx_codec = self.active_codec.clone();
         let rx_cursor = self.cursor_state.clone();
@@ -833,6 +871,8 @@ impl Link {
                 let mut payload: Vec<u8> = vec![0u8; 512 * 1024];
                 let mut jitter = ArrivalJitter::default();
                 let mut jitter_logged = Instant::now();
+                #[cfg_attr(not(target_os = "android"), allow(unused_mut, unused_variables))]
+                let mut consecutive_decode_errors = 0u32;
                 while rx_running.load(Ordering::Relaxed) {
                     if let Err(e) = read_stream.read_exact(&mut header_buf) {
                         log::warn!("Video Rx stream disconnected: {}", e);
@@ -903,26 +943,38 @@ impl Link {
                         }
                         #[cfg(target_os = "android")]
                         {
+                            let mut rebuild_needed = false;
                             if let Ok(mut dec_guard) = rx_decoder.lock() {
                                 match *dec_guard {
                                     Some(ref mut dec) => {
-                                        let is_config = (pkt_hdr.flags & flags::CONFIG) != 0;
-                                        let feed_started = mono_ns();
-                                        let fed = unsafe {
-                                            dec.decode_packet(body, pkt_hdr.timestamp_us, is_config)
-                                        };
-                                        jitter.record_feed(mono_ns() - feed_started);
-                                        match fed {
-                                            Ok(true) => {}
-                                            Ok(false) => {
-                                                if !rx_need_idr.swap(true, Ordering::Relaxed) {
-                                                    rx_outbox.wake();
+                                        if dec.is_unhealthy() {
+                                            rebuild_needed = true;
+                                        } else {
+                                            let is_config = (pkt_hdr.flags & flags::CONFIG) != 0;
+                                            let feed_started = mono_ns();
+                                            let fed = unsafe {
+                                                dec.decode_packet(body, pkt_hdr.timestamp_us, is_config)
+                                            };
+                                            jitter.record_feed(mono_ns() - feed_started);
+                                            match fed {
+                                                Ok(true) => {
+                                                    consecutive_decode_errors = 0;
                                                 }
-                                            }
-                                            Err(e) => {
-                                                log::warn!("Decode packet error: {}", e);
-                                                rx_need_idr.store(true, Ordering::Relaxed);
-                                                rx_outbox.wake();
+                                                Ok(false) => {
+                                                    if !rx_need_idr.swap(true, Ordering::Relaxed) {
+                                                        rx_outbox.wake();
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    consecutive_decode_errors += 1;
+                                                    log::warn!("Decode packet error (#{}): {}", consecutive_decode_errors, e);
+                                                    if dec.is_unhealthy() || consecutive_decode_errors >= 5 {
+                                                        rebuild_needed = true;
+                                                    } else {
+                                                        rx_need_idr.store(true, Ordering::Relaxed);
+                                                        rx_outbox.wake();
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -930,6 +982,21 @@ impl Link {
                                     // stream must restart from an IDR once it is.
                                     None => rx_need_idr.store(true, Ordering::Relaxed),
                                 }
+                            }
+                            if rebuild_needed {
+                                consecutive_decode_errors = 0;
+                                log::warn!("Decoder unhealthy or stalled; rebuilding MediaCodecDecoder");
+                                rebuild_decoder(
+                                    &rx_window,
+                                    &rx_decoder,
+                                    &rx_stream_size,
+                                    &rx_stream_fps,
+                                    &rx_codec,
+                                    &rx_need_idr,
+                                    &rx_outbox,
+                                );
+                                rx_need_idr.store(true, Ordering::Relaxed);
+                                rx_outbox.wake();
                             }
                         }
                     } else if pkt_hdr.msg_type == msg_types::CURSOR_EVENT {
@@ -981,6 +1048,10 @@ impl Link {
                                         cfg.stream_width, cfg.stream_height, cfg.target_fps, cfg.bitrate_kbps, cfg.codec
                                     );
                                     let new_size = (cfg.stream_width, cfg.stream_height);
+                                    if let Ok(mut ns) = rx_negotiated_size.lock() {
+                                        *ns = new_size;
+                                    }
+                                    rx_stream_fps.store(cfg.target_fps.clamp(30, 144), Ordering::Relaxed);
                                     let size_changed = rx_stream_size
                                         .lock()
                                         .map(|mut s| std::mem::replace(&mut *s, new_size) != new_size)
@@ -993,11 +1064,25 @@ impl Link {
                                     #[cfg(target_os = "android")]
                                     if changed {
                                         log::info!("Stream configuration changed (size: {}, codec: {}); rebuilding decoder", size_changed, codec_changed);
-                                        rebuild_decoder(&rx_window, &rx_decoder, &rx_stream_size, &rx_codec, &rx_need_idr, &rx_outbox);
-                                    } else if let Ok(guard) = rx_decoder.lock() {
+                                        rebuild_decoder(&rx_window, &rx_decoder, &rx_stream_size, &rx_stream_fps, &rx_codec, &rx_need_idr, &rx_outbox);
+                                    } else {
                                         // A new session (or rate) on the kept decoder: re-learn the link's delay.
-                                        if let Some(dec) = guard.as_ref() {
-                                            dec.restart_pacing();
+                                        let missing = match rx_decoder.lock() {
+                                            Ok(guard) => match guard.as_ref() {
+                                                Some(dec) => {
+                                                    dec.restart_pacing();
+                                                    false
+                                                }
+                                                None => true,
+                                            },
+                                            Err(_) => false,
+                                        };
+                                        // No decoder although the size is unchanged: the provisional one
+                                        // failed to configure (or the surface arrived late). Without a
+                                        // retry here the screen would stay black for the whole session.
+                                        if missing {
+                                            log::info!("No decoder for the confirmed stream; creating one");
+                                            rebuild_decoder(&rx_window, &rx_decoder, &rx_stream_size, &rx_stream_fps, &rx_codec, &rx_need_idr, &rx_outbox);
                                         }
                                     }
                                     #[cfg(not(target_os = "android"))]

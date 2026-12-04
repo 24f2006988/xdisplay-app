@@ -305,14 +305,28 @@ fn scenario_full_pairing_stream_input_and_passwordless_resume() {
     client.start(base_config(port, Some(TEST_PIN), vec![]));
     assert!(wait_for_status(&client, STATUS_CONNECTED, Duration::from_secs(3)), "expected STATUS_CONNECTED");
 
-    let cred = client.take_new_credential().expect("pairing must hand over credential once");
+    // PairingComplete is the host's first post-handshake message, processed on the receive
+    // thread after STATUS_CONNECTED is set; the app polls for it, so the test does too.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut cred = None;
+    while cred.is_none() && Instant::now() < deadline {
+        cred = client.take_new_credential();
+        if cred.is_none() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let cred = cred.expect("pairing must hand over credential once");
     assert!(client.take_new_credential().is_none(), "credential must be cleared after taking");
     let expected_cred = format!("{}:{}", hex::encode(&TEST_HOST_ID), hex::encode(&TEST_SECRET));
     assert_eq!(cred, expected_cred);
 
     // 4. Verify lock-free cursor state arrived after the 350 KB IDR frame
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && client.get_cursor_state().visible == 0 {
+    while Instant::now() < deadline {
+        let cur = client.get_cursor_state();
+        if cur.visible == 1 && (cur.norm_x - 0.44).abs() < 0.002 {
+            break;
+        }
         thread::sleep(Duration::from_millis(10));
     }
     let cur = client.get_cursor_state();

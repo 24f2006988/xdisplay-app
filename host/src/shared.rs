@@ -142,6 +142,9 @@ pub struct HostShared {
     pub target_bitrate_kbps: AtomicU32,
     pub reconfigure_encoder: AtomicBool,
     pub active_codec: Mutex<VideoCodec>,
+    /// Set by capture when the encoder fell back to a different codec (e.g. HEVC -> H.264)
+    /// so the transport notifies the connected client with a fresh `ServerConfig`.
+    pub codec_changed: AtomicBool,
     pub stats: PipelineStats,
     pub pairing: Arc<PairingStore>,
     /// TCP port the transport server actually listens on (see `TransportServer::bind`).
@@ -184,6 +187,7 @@ impl HostShared {
             target_bitrate_kbps: AtomicU32::new(default_kbps),
             reconfigure_encoder: AtomicBool::new(false),
             active_codec: Mutex::new(default_codec),
+            codec_changed: AtomicBool::new(false),
             stats: PipelineStats::default(),
             pairing,
             tcp_port: AtomicU16::new(crate::transport::DEFAULT_PORT),

@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.hardware.usb.UsbAccessory
 import android.hardware.usb.UsbManager
 import android.util.Log
@@ -15,17 +16,22 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.Display
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.Toast
+import android.window.OnBackInvokedCallback
+import android.window.OnBackInvokedDispatcher
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
 import kotlin.math.hypot
-import kotlin.math.pow
+import kotlin.math.roundToInt
 
 enum class PressureCurve(val label: String, val gamma: Float) {
     LINEAR("LINEAR", 1.0f),
@@ -69,14 +75,33 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
      * makes it repeat frames unevenly, which reads as jitter.
      */
     private var reportedFps = 0
+    private var backInvokedCallback: Any? = null
+    private val streamSizeBuf = IntArray(2)
+    private var streamWidth = 0
+    private var streamHeight = 0
+    private val videoRect = floatArrayOf(0f, 0f, 0f, 0f)
+    private var lastAppliedVideoLeft = -1
+    private var lastAppliedVideoTop = -1
+    private var lastAppliedVideoWidth = -1
+    private var lastAppliedVideoHeight = -1
+
+    private fun currentDisplay(): Display? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.let { return it }
+        }
+        @Suppress("DEPRECATION")
+        windowManager.defaultDisplay?.let { return it }
+        return (getSystemService(DISPLAY_SERVICE) as? DisplayManager)?.getDisplay(Display.DEFAULT_DISPLAY)
+    }
 
     /** Tells the host when the panel starts running faster than it was told (the PC follows). */
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) {}
         override fun onDisplayRemoved(displayId: Int) {}
         override fun onDisplayChanged(displayId: Int) {
-            if (displayId != windowManager.defaultDisplay.displayId) return
-            val now = windowManager.defaultDisplay.refreshRate.toInt()
+            val d = currentDisplay() ?: return
+            if (displayId != d.displayId) return
+            val now = DeviceCapabilities.snapRefreshRate(d.refreshRate)
             // Only upward: the panel idles at lower rates when the picture is still, and the
             // PC's monitor must not be switched back and forth for that.
             if (reportedFps in 1 until now) {
@@ -87,12 +112,12 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
     }
 
     private val panelFps: Float by lazy {
-        val display = windowManager.defaultDisplay
-        val size = display.mode
-        val best = display.supportedModes
+        val disp = currentDisplay() ?: return@lazy 60f
+        val size = disp.mode
+        val best = disp.supportedModes
             .filter { it.physicalWidth == size.physicalWidth && it.physicalHeight == size.physicalHeight }
-            .maxOfOrNull { it.refreshRate } ?: display.refreshRate
-        minOf(best, MAX_STREAM_FPS)
+            .maxOfOrNull { it.refreshRate } ?: disp.refreshRate
+        DeviceCapabilities.snapRefreshRate(minOf(best, MAX_STREAM_FPS)).toFloat()
     }
 
     // Client-side viewport: the decoded video is scaled/translated locally, so zoom costs no
@@ -137,12 +162,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
         return inkMode
     }
 
-    private fun applyPressureCurve(rawPressure: Float): Float {
-        if (rawPressure <= 0f) return 0f
-        val clamped = rawPressure.coerceIn(0f, 1f)
-        if (currentPressureCurve == PressureCurve.LINEAR) return clamped
-        return clamped.toDouble().pow(currentPressureCurve.gamma.toDouble()).toFloat()
-    }
+    private fun applyPressureCurve(rawPressure: Float): Float =
+        InputMath.applyPressureCurve(rawPressure, currentPressureCurve)
 
     // Two-finger gesture & overlay UI touch capture state
     private var uiTouchConsumed = false
@@ -171,6 +192,13 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
                     inkOverlayView.invalidate()
                 }
                 persistNewCredential()
+                if (NativeEngine.getStreamSize(streamSizeBuf)) {
+                    if (streamSizeBuf[0] != streamWidth || streamSizeBuf[1] != streamHeight) {
+                        streamWidth = streamSizeBuf[0]
+                        streamHeight = streamSizeBuf[1]
+                        syncVideoSurfaceLayout()
+                    }
+                }
                 if (status == NativeEngine.STATUS_CONNECTED) {
                     disconnectedSinceMs = 0L
                     stopTetherRediscovery()
@@ -332,7 +360,14 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
 
         target = if (accessory != null && usbManager != null) {
             try {
-                val bridge = AoaBridge(usbManager, accessory)
+                val bridge = AoaBridge(usbManager, accessory) {
+                    handler.post {
+                        if (!leaving) {
+                            Log.i("MainActivity", "AOA bridge closed; returning to connect screen")
+                            returnToConnect(null)
+                        }
+                    }
+                }
                 aoaBridge = bridge
                 Log.i("MainActivity", "AOA Direct USB mode initialized on port ${bridge.port}")
                 Target("127.0.0.1", bridge.port, "Direct USB (Plug & Play)")
@@ -364,24 +399,46 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
     }
 
     private fun startNativeClient() {
-        // The whole panel, not `displayMetrics`: that excludes the cutout/status area (3200x2006 on a
-        // 3200x2136 panel), so the host would pick a virtual monitor with the wrong aspect ratio.
         val metrics = resources.displayMetrics
-        val display = (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay
-        val panel = android.util.DisplayMetrics().also {
+        val disp = currentDisplay()
+        val (rawW, rawH) = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.maximumWindowMetrics.bounds
+            Pair(bounds.width(), bounds.height())
+        } else {
+            val panel = android.util.DisplayMetrics()
             @Suppress("DEPRECATION")
-            display.getRealMetrics(it)
+            disp?.getRealMetrics(panel)
+            if (panel.widthPixels > 0 && panel.heightPixels > 0) {
+                Pair(panel.widthPixels, panel.heightPixels)
+            } else {
+                Pair(metrics.widthPixels, metrics.heightPixels)
+            }
         }
-        // What the panel actually runs at, not what it could: the system may cap apps below the
-        // panel's top mode (120 of 144 Hz here), and a faster stream would then be dropped unevenly.
-        val refreshRate = display.refreshRate.toInt().coerceAtLeast(60)
+        val (panelW, panelH) = DeviceCapabilities.normalizeLandscapeSize(rawW, rawH)
+        val refreshRate = DeviceCapabilities.snapRefreshRate(disp?.refreshRate ?: 60f)
         reportedFps = refreshRate
+        currentFps = when {
+            refreshRate >= 140 -> 144
+            refreshRate >= 115 -> 120
+            refreshRate >= 85 -> 90
+            else -> 60
+        }
+
+        // Input is sent normalized, so a smaller stream only changes sharpness, never touch mapping.
+        val (reqWidth, reqHeight) = DecoderCaps.fitPanel(panelW, panelH)
+        val caps = DeviceCapabilities.probe(reqWidth, reqHeight, refreshRate)
+        NativeEngine.setDeviceCapabilities(caps.supportsHardwareHevc, caps.maxDecodingPixelRate)
+        if (::inkOverlayView.isInitialized) {
+            inkOverlayView.supportsHardwareHevc = caps.supportsHardwareHevc
+            inkOverlayView.selectedFps = currentFps
+        }
+
         NativeEngine.startClient(
             host = target.host,
             port = target.port,
             deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
-            screenWidth = panel.widthPixels,
-            screenHeight = panel.heightPixels,
+            screenWidth = reqWidth,
+            screenHeight = reqHeight,
             maxRefreshRate = refreshRate,
             dpi = metrics.densityDpi,
             supportsStylus = true,
@@ -397,8 +454,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
         connectFrom(intent)
     }
 
-    @Deprecated("Back is guarded: an edge swipe while drawing must not drop the connection")
-    override fun onBackPressed() {
+    private fun handleBackAction() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastBackPress < BACK_CONFIRM_MS) {
             returnToConnect(null)
@@ -406,6 +462,46 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
             lastBackPress = now
             Toast.makeText(this, "Swipe back again to change connection", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    @Deprecated("Back is guarded: an edge swipe while drawing must not drop the connection")
+    override fun onBackPressed() {
+        handleBackAction()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applyImmersiveMode() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false)
+            val decor = window.peekDecorView() ?: window.decorView
+            val ctrl = decor.windowInsetsController ?: runCatching { window.insetsController }.getOrNull()
+            ctrl?.let {
+                it.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveMode()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyImmersiveMode()
+        syncVideoSurfaceLayout(force = true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -447,24 +543,21 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
             )
         }
         // Draw under the camera cutout so the video covers the full panel and matches what the host streams.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes = window.attributes.apply {
+        window.attributes = window.attributes.apply {
+            preferredRefreshRate = panelFps
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                 layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 } else {
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
-                preferredRefreshRate = panelFps
             }
         }
-        window.decorView.systemUiVisibility = (
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-            or View.SYSTEM_UI_FLAG_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-            or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-            or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-            or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val cb = OnBackInvokedCallback { handleBackAction() }
+            backInvokedCallback = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        }
 
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.BLACK))
         NativeEngine.initNativeLogging()
@@ -495,6 +588,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
                 this@MainActivity.penOnlyMode = !this@MainActivity.penOnlyMode
                 this@MainActivity.touchMode = if (this@MainActivity.penOnlyMode) TouchMode.PEN_ONLY else TouchMode.ALL_TOUCH
                 this@MainActivity.inkOverlayView.currentTouchMode = this@MainActivity.touchMode
+                this@MainActivity.twoFingerScrollActive = false
+                this@MainActivity.gestureActive = false
                 this@MainActivity.penOnlyMode
             }
 
@@ -523,6 +618,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
                 this@MainActivity.penOnlyMode = (mode == TouchMode.PEN_ONLY)
                 this@MainActivity.inkOverlayView.penOnlyMode = this@MainActivity.penOnlyMode
                 this@MainActivity.inkOverlayView.currentTouchMode = mode
+                this@MainActivity.twoFingerScrollActive = false
+                this@MainActivity.gestureActive = false
             }
 
             onSetPressureCurve = { curve ->
@@ -555,12 +652,19 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
         inkOverlayView.bringToFront()
 
         setContentView(rootLayout)
+        applyImmersiveMode()
 
         connectFrom(intent)
     }
 
+    override fun onStart() {
+        super.onStart()
+        updateWifiLock()
+    }
+
     override fun onResume() {
         super.onResume()
+        applyImmersiveMode()
         (getSystemService(DISPLAY_SERVICE) as DisplayManager).registerDisplayListener(displayListener, handler)
         if (::inkOverlayView.isInitialized) {
             inkOverlayView.setVsyncActive(true)
@@ -579,7 +683,18 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
         persistNewCredential()
     }
 
+    override fun onStop() {
+        super.onStop()
+        releaseWifiLock()
+    }
+
     override fun onDestroy() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            (backInvokedCallback as? OnBackInvokedCallback)?.let { cb ->
+                runCatching { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(cb) }
+            }
+            backInvokedCallback = null
+        }
         stopTetherRediscovery()
         usbReceiver?.let {
             try { unregisterReceiver(it) } catch (_: Exception) {}
@@ -603,6 +718,7 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        syncVideoSurfaceLayout(force = true)
         applyViewport()
     }
 
@@ -610,18 +726,63 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
         NativeEngine.setSurface(null)
     }
 
+    private fun syncVideoSurfaceLayout(force: Boolean = false) {
+        if (!::inkOverlayView.isInitialized || !::surfaceView.isInitialized) return
+        val viewW = inkOverlayView.width.toFloat()
+        val viewH = inkOverlayView.height.toFloat()
+        if (viewW <= 0f || viewH <= 0f) return
+
+        InputMath.computeVideoRect(viewW, viewH, streamWidth, streamHeight, videoRect)
+        val left = videoRect[0].roundToInt()
+        val top = videoRect[1].roundToInt()
+        val targetW = (videoRect[2] - videoRect[0]).roundToInt().coerceAtLeast(1)
+        val targetH = (videoRect[3] - videoRect[1]).roundToInt().coerceAtLeast(1)
+
+        if (force || left != lastAppliedVideoLeft || top != lastAppliedVideoTop ||
+            targetW != lastAppliedVideoWidth || targetH != lastAppliedVideoHeight
+        ) {
+            lastAppliedVideoLeft = left
+            lastAppliedVideoTop = top
+            lastAppliedVideoWidth = targetW
+            lastAppliedVideoHeight = targetH
+            val lp = (surfaceView.layoutParams as? FrameLayout.LayoutParams)
+                ?: FrameLayout.LayoutParams(targetW, targetH)
+            if (lp.width != targetW || lp.height != targetH || lp.leftMargin != left || lp.topMargin != top) {
+                lp.width = targetW
+                lp.height = targetH
+                lp.leftMargin = left
+                lp.topMargin = top
+                surfaceView.layoutParams = lp
+            }
+            inkOverlayView.setVideoBounds(left.toFloat(), top.toFloat(), targetW.toFloat(), targetH.toFloat())
+            applyViewport()
+        }
+    }
+
     // ---------------------------------------------------------------------------------------
     // Viewport (pinch-zoom / pan)
     // ---------------------------------------------------------------------------------------
 
-    /** Screen X on the tablet -> normalized X on the Windows display, through the zoom. */
-    private fun toNormX(x: Float, width: Float): Float = (((x - panX) / zoomScale) / width).coerceIn(0f, 1f)
+    private fun activeVideoW(viewW: Float): Float {
+        val vw = videoRect[2] - videoRect[0]
+        return if (vw > 1f) vw else viewW
+    }
 
-    private fun toNormY(y: Float, height: Float): Float = (((y - panY) / zoomScale) / height).coerceIn(0f, 1f)
+    private fun activeVideoH(viewH: Float): Float {
+        val vh = videoRect[3] - videoRect[1]
+        return if (vh > 1f) vh else viewH
+    }
+
+    /** Screen X on the tablet -> normalized X on the Windows display, through the zoom and video rect. */
+    private fun toNormX(x: Float, width: Float): Float =
+        InputMath.screenToNorm(x, 0f, videoRect[0], videoRect[1], activeVideoW(width), activeVideoH(width), zoomScale, panX, panY).first
+
+    private fun toNormY(y: Float, height: Float): Float =
+        InputMath.screenToNorm(0f, y, videoRect[0], videoRect[1], activeVideoW(height), activeVideoH(height), zoomScale, panX, panY).second
 
     private fun applyViewport() {
-        val w = surfaceView.width.toFloat()
-        val h = surfaceView.height.toFloat()
+        val w = inkOverlayView.width.toFloat().let { if (it > 0f) it else surfaceView.width.toFloat() }
+        val h = inkOverlayView.height.toFloat().let { if (it > 0f) it else surfaceView.height.toFloat() }
         if (w <= 0f || h <= 0f) return
 
         zoomScale = zoomScale.coerceIn(1f, MAX_ZOOM)
@@ -631,8 +792,8 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
 
         surfaceView.scaleX = zoomScale
         surfaceView.scaleY = zoomScale
-        surfaceView.translationX = panX
-        surfaceView.translationY = panY
+        surfaceView.translationX = panX + videoRect[0] * (zoomScale - 1f)
+        surfaceView.translationY = panY + videoRect[1] * (zoomScale - 1f)
 
         inkOverlayView.setViewport(zoomScale, panX, panY)
     }
@@ -949,14 +1110,15 @@ class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, V
         timestampUs: Long,
         invalidateNow: Boolean = true
     ) {
-        val tiltDeg = Math.toDegrees(tiltRad.toDouble()).toFloat()
-        val tiltX = (-Math.sin(orientRad.toDouble()) * tiltDeg).toFloat()
-        val tiltY = (Math.cos(orientRad.toDouble()) * tiltDeg).toFloat()
+        val (tiltX, tiltY) = InputMath.sphericalTiltToCartesian(tiltRad, orientRad)
 
         var effectiveToolType = toolType
         var effectiveButtons = buttonState
         val isStylus = toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER
-        val hasBarrel = isStylus && (buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_SECONDARY)) != 0
+        val barrelMask = MotionEvent.BUTTON_STYLUS_PRIMARY or
+            MotionEvent.BUTTON_STYLUS_SECONDARY or
+            MotionEvent.BUTTON_SECONDARY
+        val hasBarrel = isStylus && (buttonState and barrelMask) != 0
         if (hasBarrel) {
             when (barrelMapping) {
                 BarrelButtonMapping.RIGHT_CLICK -> effectiveButtons = 0x02
