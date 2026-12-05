@@ -198,6 +198,21 @@ impl TransportServer {
                 _ = async { if let Some(s) = session.as_mut() { let _ = (&mut s.task).await; } }, if session.is_some() => {
                     session = None;
                 }
+                // "End XDisplay": tell the tablet, give it a moment to arrive, then report back.
+                _ = self.shared.host_ending.notified() => {
+                    if let Some(old) = session.take() {
+                        info!("XDisplay is ending; telling the tablet");
+                        if old.ctrl_tx.try_send(ControlMessage::HostEnded).is_ok() {
+                            let mut task = old.task;
+                            if tokio::time::timeout(SESSION_TAKEN_GRACE, &mut task).await.is_err() {
+                                task.abort();
+                            }
+                        } else {
+                            old.task.abort();
+                        }
+                    }
+                    self.shared.host_end_delivered.store(true, Ordering::SeqCst);
+                }
             }
         }
     }
@@ -698,7 +713,7 @@ async fn send_loop(
 
             // Priority 1: control messages (ServerConfig, Pong, SessionTaken)
             Some(msg) = ctrl_rx.recv() => {
-                let end_session = matches!(msg, ControlMessage::SessionTaken { .. });
+                let end_session = matches!(msg, ControlMessage::SessionTaken { .. } | ControlMessage::HostEnded);
                 if let Err(e) = send_control(&mut writer, &mut ctrl_seq, &msg).await {
                     warn!("Error writing control packet: {}", e);
                     break;

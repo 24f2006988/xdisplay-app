@@ -44,6 +44,8 @@ class ConnectActivity : Activity() {
     private lateinit var hostList: LinearLayout
     private lateinit var lastButtonHolder: LinearLayout
     private lateinit var addressInput: EditText
+    private lateinit var horizon: HorizonDrawable
+    private lateinit var horizonStatus: TextView
 
     private val handler = Handler(Looper.getMainLooper())
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -121,10 +123,17 @@ class ConnectActivity : Activity() {
         super.onCreate(savedInstanceState)
         store = ConnectionStore(this)
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-        window.statusBarColor = BG
-        window.navigationBarColor = BG
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Ui.SKY_TOP
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Ui.BOARD
         NativeEngine.initNativeLogging()
-        setContentView(buildLayout())
+        val content = buildLayout()
+        setContentView(content)
+        androidx.core.view.WindowCompat.getInsetsController(window, content).apply {
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         if (checkAndLaunchAoa(intent)) return
         handleIntent(intent)
     }
@@ -239,26 +248,50 @@ class ConnectActivity : Activity() {
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
             filters = arrayOf(InputFilter.LengthFilter(PIN_LENGTH))
             hint = "6-digit PIN"
-            textSize = 28f
+            textSize = 32f
+            letterSpacing = 0.14f
             gravity = Gravity.CENTER
-            typeface = Typeface.MONOSPACE
+            typeface = Ui.display(this@ConnectActivity)
+            setTextColor(Ui.INK)
+            setHintTextColor(Ui.INK_FADED)
             imeOptions = EditorInfo.IME_ACTION_DONE
         }
         val pad = dp(24)
         val holder = LinearLayout(this).apply {
-            setPadding(pad, dp(8), pad, 0)
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, dp(4), pad, 0)
+            addView(
+                label(
+                    "Enter the PIN shown in XDisplay on the PC. You only need to do this once per tablet.",
+                    16f, Ui.INK_FADED
+                ).apply { setPadding(0, 0, 0, dp(10)) }
+            )
             addView(input, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
+        val title = TextView(this).apply {
+            text = "Pair with ${target.name}"
+            textSize = 24f
+            typeface = Ui.display(this@ConnectActivity)
+            setTextColor(Ui.INK)
+            setPadding(pad, dp(24), pad, dp(8))
+        }
         pinDialog = AlertDialog.Builder(this)
-            .setTitle("Pair with ${target.name}")
-            .setMessage("Open XDisplay on the PC and enter the 6-digit PIN shown on its dashboard. You only need to do this once.")
+            .setCustomTitle(title)
             .setView(holder)
             .setPositiveButton("Pair") { _, _ -> launch(target, hostId, input.text.toString()) }
             .setNegativeButton("Cancel", null)
             .create()
             .also { dialog ->
                 dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+                dialog.window?.setBackgroundDrawable(PaperDrawable(Ui.NEWSPRINT, seed = 77, tearPx = dp(5).toFloat()))
                 dialog.show()
+                for (which in intArrayOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE)) {
+                    dialog.getButton(which)?.apply {
+                        typeface = Ui.body(this@ConnectActivity, 600)
+                        isAllCaps = false
+                        textSize = 17f
+                    }
+                }
                 val pair = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
                 pair.isEnabled = false
                 input.addTextChangedListener(object : android.text.TextWatcher {
@@ -300,20 +333,30 @@ class ConnectActivity : Activity() {
 
     private fun showMessage(text: String, error: Boolean) {
         messageView.text = text
-        messageView.setTextColor(if (error) Color.rgb(255, 120, 120) else Color.rgb(140, 165, 195))
+        messageView.setTextColor(if (error) Ui.RUST else Ui.INK)
         messageView.visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** The horizon lights up once a PC answers; its caption says which. */
+    private fun showFound(hosts: List<Host>) {
+        horizon.setLit(hosts.isNotEmpty())
+        horizonStatus.text = when (hosts.size) {
+            0 -> "Looking for your PC"
+            1 -> "Found ${hosts[0].name}"
+            else -> "Found ${hosts.size} PCs"
+        }
     }
 
     private fun refreshLastTarget() {
         lastButtonHolder.removeAllViews()
         val last = store.lastTarget ?: return
         val subtitle = when {
-            last.isUsb -> "Direct USB (ADB / Accessory)"
-            last.isUsbTether -> "USB Tethering · ${last.host}"
-            else -> last.host
+            last.isUsb -> "Direct USB"
+            last.isUsbTether -> "USB tethering, ${last.host}"
+            else -> "Wi-Fi, ${last.host}"
         }
         lastButtonHolder.addView(
-            card("Reconnect to ${last.name}", subtitle, accent = false) {
+            row("Reconnect to ${last.name}", subtitle) {
                 connect(last, store.lastHostId)
             }
         )
@@ -346,33 +389,37 @@ class ConnectActivity : Activity() {
         val renderKey = "$tetherActive|$snapshot"
         if (renderKey == shownRenderKey) return
         shownRenderKey = renderKey
+        showFound(hosts)
 
-        // 1. USB Tethering hero card(s)
+        // 1. USB tethering: the recommended way in, so its first row carries the highlight.
         usbTetherHolder.removeAllViews()
         if (usbHosts.isNotEmpty()) {
-            for (host in usbHosts) {
+            usbHosts.forEachIndexed { i, host ->
                 val paired = store.hasCredentialFor(host.hostId)
-                val detail = "${host.ip}  ·  " + if (paired) "USB Tethering · paired (tap to connect)" else "USB Tethering · enter 6-digit PIN once"
-                usbTetherHolder.addView(card("⚡ ${host.name}", detail, accent = true) {
+                val detail = if (paired) {
+                    "USB tethering, ${host.ip}. Paired, tap to connect."
+                } else {
+                    "USB tethering, ${host.ip}. Tap, then enter the PIN shown on the PC."
+                }
+                usbTetherHolder.addView(row(host.name, detail, highlighted = i == 0) {
                     connect(Target(host.ip, host.port, host.name, isUsbTether = true), host.hostId)
                 })
             }
         } else if (tetherActive) {
             usbTetherHolder.addView(
-                card(
-                    "USB Tethering active — finding your PC…",
-                    "Make sure XDisplay is running on your Windows PC. Tap here to open Tethering settings.",
-                    accent = true
+                row(
+                    "Looking for your PC",
+                    "USB tethering is on. Start XDisplay on the PC. Tap here to open tethering settings."
                 ) {
                     NetworkUtils.openUsbTetheringSettings(this)
                 }
             )
         } else {
             usbTetherHolder.addView(
-                card(
-                    "Turn on USB Tethering",
-                    "Plug in a USB cable, tap here, and toggle USB Tethering ON. Works on every Android device — no USB debugging needed.",
-                    accent = true
+                row(
+                    "Turn on USB tethering",
+                    "Plug in the cable, tap here and switch USB tethering on. USB debugging isn't needed.",
+                    highlighted = true
                 ) {
                     NetworkUtils.openUsbTetheringSettings(this)
                 }
@@ -383,18 +430,16 @@ class ConnectActivity : Activity() {
         hostList.removeAllViews()
         if (wifiHosts.isEmpty()) {
             hostList.addView(
-                TextView(this).apply {
-                    text = "Searching for PCs on this Wi-Fi…\nMake sure XDisplay is running on the PC and both are on the same network."
-                    setTextColor(Color.rgb(110, 135, 165))
-                    textSize = 14f
-                    setPadding(dp(4), dp(8), dp(4), dp(8))
-                }
+                label(
+                    "No PCs found on this network yet. Start XDisplay on the PC and keep both on the same Wi-Fi.",
+                    16f, Ui.ON_BOARD_MUTED
+                ).apply { setPadding(0, dp(2), 0, dp(6)) }
             )
         } else {
             for (host in wifiHosts) {
                 val paired = store.hasCredentialFor(host.hostId)
-                val detail = "${host.ip}  ·  " + if (paired) "paired" else "PIN required"
-                hostList.addView(card(host.name, detail, accent = false) {
+                val detail = if (paired) "${host.ip}, paired" else "${host.ip}, needs the PIN once"
+                hostList.addView(row(host.name, detail) {
                     connect(Target(host.ip, host.port, host.name, isUsbTether = false), host.hostId)
                 })
             }
@@ -402,126 +447,187 @@ class ConnectActivity : Activity() {
     }
 
     private fun buildLayout(): View {
-        val baseLeft = dp(24)
-        val baseTop = dp(28)
-        val baseRight = dp(24)
+        val baseSide = dp(24)
         val baseBottom = dp(28)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(baseLeft, baseTop, baseRight, baseBottom)
+        // One readable column: on a wide tablet the rows stay a comfortable length and centred.
+        val maxColumn = dp(600)
+        fun capped() = object : LinearLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val avail = MeasureSpec.getSize(widthMeasureSpec)
+                val cap = maxColumn + paddingLeft + paddingRight
+                val spec = if (avail > cap) MeasureSpec.makeMeasureSpec(cap, MeasureSpec.EXACTLY) else widthMeasureSpec
+                super.onMeasure(spec, heightMeasureSpec)
+            }
+        }.apply { orientation = LinearLayout.VERTICAL }
+
+        // The horizon: full width, night until a PC answers. Name and caption sit in its sky.
+        horizon = HorizonDrawable(tearPx = dp(7).toFloat())
+        val band = android.widget.FrameLayout(this).apply { background = horizon }
+        val bandText = capped().apply { setPadding(baseSide, dp(36), baseSide, dp(40)) }
+        bandText.addView(label("XDisplay", 44f, Ui.ON_BOARD, display = true))
+        bandText.addView(
+            label("Use this tablet as a second screen and pen display for your Windows PC.", 17f, Ui.ON_BOARD)
+                .apply { setPadding(0, dp(4), 0, 0); setShadowLayer(dp(6).toFloat(), 0f, 0f, Ui.SKY_TOP) }
+        )
+        horizonStatus = label("Looking for your PC", 17f, Ui.ON_BOARD, weight = 600).apply {
+            setPadding(0, dp(26), 0, 0)
+            setShadowLayer(dp(8).toFloat(), 0f, 0f, Ui.BOARD)
         }
-        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+        bandText.addView(horizonStatus)
+        band.addView(
+            bandText,
+            android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_HORIZONTAL)
+        )
+
+        val root = capped().apply { setPadding(baseSide, dp(4), baseSide, baseBottom) }
+        val page = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        page.addView(band, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        page.addView(root, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+        })
+        ViewCompat.setOnApplyWindowInsetsListener(page) { _, insets ->
             val bars = insets.getInsets(
                 WindowInsetsCompat.Type.systemBars()
                     or WindowInsetsCompat.Type.displayCutout()
                     or WindowInsetsCompat.Type.ime()
             )
-            v.setPadding(
-                baseLeft + bars.left,
-                baseTop + bars.top,
-                baseRight + bars.right,
-                baseBottom + bars.bottom
-            )
+            bandText.setPadding(baseSide + bars.left, dp(36) + bars.top, baseSide + bars.right, dp(40))
+            root.setPadding(baseSide + bars.left, dp(4), baseSide + bars.right, baseBottom + bars.bottom)
             insets
         }
 
-        root.addView(label("XDisplay", 30f, Color.WHITE, bold = true))
-        root.addView(label("Use this phone or tablet as a low-latency second screen and pen display", 15f, Color.rgb(140, 165, 195)))
-
-        messageView = label("", 14f, Color.rgb(255, 120, 120)).apply {
+        messageView = label("", 16f, Ui.RUST).apply {
             visibility = View.GONE
-            setPadding(0, dp(14), 0, 0)
+            background = PaperDrawable(Ui.NEWSPRINT, seed = 5, tearPx = dp(4).toFloat())
+            setPadding(dp(16), dp(12), dp(18), dp(14))
         }
-        root.addView(messageView)
+        root.addView(messageView, spaced(top = 20))
 
-        root.addView(section("USB Tethering (Recommended)"))
+        root.addView(section("Connect with a USB cable"))
         usbTetherHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(usbTetherHolder, spaced())
 
         lastButtonHolder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(lastButtonHolder, spaced(top = 4))
+        root.addView(lastButtonHolder, spaced())
 
-        root.addView(section("PCs on Wi-Fi"))
+        root.addView(section("PCs on this Wi-Fi"))
         hostList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         root.addView(hostList, spaced())
 
-        root.addView(section("Other USB modes"))
+        root.addView(section("Other ways to connect"))
         root.addView(
-            card("Direct USB (ADB / Accessory)", "For devices with USB debugging enabled or legacy USB setup.", accent = false) {
+            row("Direct USB", "For tablets with USB debugging or accessory mode set up.") {
                 connect(Target.USB, hostId = null)
             },
             spaced()
         )
 
-        root.addView(section("Enter an address"))
+        root.addView(label("Or type the PC's address", 16f, Ui.ON_BOARD_MUTED).apply { setPadding(0, dp(12), 0, dp(8)) })
+        val addressRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
         addressInput = EditText(this).apply {
             hint = "192.168.1.20"
-            setHintTextColor(Color.rgb(90, 110, 135))
-            setTextColor(Color.WHITE)
-            textSize = 17f
+            setHintTextColor(Ui.INK_FADED)
+            setTextColor(Ui.INK)
+            typeface = Ui.body(this@ConnectActivity, 500)
+            textSize = 18f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
             setSingleLine()
-            background = rounded(CARD, dp(12), stroke = CARD_BORDER)
-            setPadding(dp(16), dp(14), dp(16), dp(14))
+            background = scrap(Ui.NEWSPRINT, Ui.NEWSPRINT, seed = 31)
+            setPadding(dp(16), dp(14), dp(16), dp(15))
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_GO) connectToTypedAddress()
                 true
             }
         }
-        root.addView(addressInput, spaced())
-        root.addView(
+        addressRow.addView(addressInput, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        addressRow.addView(
             Button(this).apply {
                 text = getString(R.string.connect)
                 isAllCaps = false
-                setTextColor(Color.BLACK)
-                textSize = 16f
-                background = rounded(ACCENT, dp(12))
+                stateListAnimator = null
+                setTextColor(Ui.INK)
+                typeface = Ui.display(this@ConnectActivity)
+                textSize = 19f
+                minHeight = 0
+                minimumHeight = 0
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(24), dp(13), dp(26), dp(15))
+                background = scrap(Ui.NEWSPRINT, Ui.OCHRE, seed = 32)
                 setOnClickListener { connectToTypedAddress() }
             },
-            spaced(top = 10)
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { marginStart = dp(10) }
         )
+        root.addView(addressRow, spaced())
 
         return ScrollView(this).apply {
-            setBackgroundColor(BG)
+            background = BoardDrawable()
             isFillViewport = true
-            addView(root)
+            addView(page, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
     }
 
-    private fun card(title: String, detail: String, accent: Boolean, onClick: () -> Unit): View =
+    /**
+     * A tappable scrap of newsprint. [highlighted] makes it ochre: use it for the one thing the
+     * user should do next, never for more than one row on screen.
+     */
+    private fun row(title: String, detail: String, highlighted: Boolean = false, onClick: () -> Unit): View =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(if (accent) Color.rgb(0, 70, 95) else CARD, dp(14), stroke = if (accent) ACCENT else CARD_BORDER)
-            setPadding(dp(18), dp(14), dp(18), dp(14))
+            // Each title tears its own way, so a column of rows reads as separate scraps.
+            val seed = title.hashCode()
+            background = if (highlighted) {
+                scrap(Ui.OCHRE, Ui.mix(Ui.OCHRE, Ui.INK, 0.14f), seed)
+            } else {
+                scrap(Ui.NEWSPRINT, Ui.NEWSPRINT_DEEP, seed)
+            }
+            setPadding(dp(20), dp(15), dp(22), dp(17))
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
-            addView(label(title, 18f, Color.WHITE, bold = true))
-            addView(label(detail, 13f, Color.rgb(165, 190, 215)))
+            addView(label(title, 20f, Ui.INK, display = true))
+            addView(label(detail, 15f, if (highlighted) Ui.INK else Ui.INK_FADED).apply { setPadding(0, dp(4), 0, 0) })
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { bottomMargin = dp(10) }
         }
 
     private fun section(text: String): TextView =
-        label(text.uppercase(), 12f, ACCENT, bold = true).apply { setPadding(0, dp(22), 0, dp(6)) }
+        label(text, 21f, Ui.ON_BOARD, display = true).apply { setPadding(0, dp(30), 0, dp(12)) }
 
-    private fun label(text: String, size: Float, color: Int, bold: Boolean = false): TextView =
+    private fun label(text: String, size: Float, color: Int, display: Boolean = false, weight: Int = 400): TextView =
         TextView(this).apply {
             this.text = text
             textSize = size
             setTextColor(color)
-            if (bold) typeface = Typeface.DEFAULT_BOLD
+            typeface = if (display) Ui.display(this@ConnectActivity) else Ui.body(this@ConnectActivity, weight)
+            setLineSpacing(0f, if (display) 1.05f else 1.18f)
         }
+
+    /**
+     * A paper scrap that answers a press with [pressed], and keyboard focus with an ink edge so
+     * focus is visible without a second accent colour.
+     */
+    private fun scrap(fill: Int, pressed: Int, seed: Int): android.graphics.drawable.Drawable {
+        val tear = dp(4).toFloat()
+        return android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), PaperDrawable(pressed, seed, tear))
+            addState(
+                intArrayOf(android.R.attr.state_focused),
+                android.graphics.drawable.LayerDrawable(
+                    arrayOf(PaperDrawable(Ui.INK, seed + 1, tear, shadow = false), PaperDrawable(fill, seed, tear))
+                ).apply { setLayerInset(1, dp(3), dp(3), dp(3), dp(3)) }
+            )
+            addState(intArrayOf(), PaperDrawable(fill, seed, tear))
+        }
+    }
 
     private fun spaced(top: Int = 0) =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(top) }
-
-    private fun rounded(fill: Int, radius: Int, stroke: Int? = null) = GradientDrawable().apply {
-        setColor(fill)
-        cornerRadius = radius.toFloat()
-        if (stroke != null) setStroke(dp(1), stroke)
-    }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
@@ -539,9 +645,5 @@ class ConnectActivity : Activity() {
 
         private const val REFRESH_MS = 500L
         private const val PIN_LENGTH = 6
-        private val BG = Color.rgb(14, 18, 27)
-        private val CARD = Color.rgb(22, 28, 42)
-        private val CARD_BORDER = Color.rgb(38, 51, 74)
-        private val ACCENT = Color.rgb(0, 240, 255)
     }
 }

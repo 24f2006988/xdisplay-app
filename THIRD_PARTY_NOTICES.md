@@ -30,6 +30,14 @@ the complete list.
 
 The Android app uses AndroidX Core (`androidx.core:core-ktx`, Apache-2.0).
 
+The Android app and the Windows host bundle the Young Serif typeface, Copyright 2023 The Young
+Serif Project Authors (https://github.com/noirblancrouge/YoungSerif), under the SIL Open Font
+License 1.1 (`client/fonts/OFL-YoungSerif.txt`, `host/assets/fonts/OFL.txt`).
+
+The Android app bundles the Libre Franklin typeface, Copyright 2020 The Libre Franklin Project
+Authors (https://github.com/googlefonts/Libre-Franklin), under the SIL Open Font License 1.1
+(`client/fonts/OFL-LibreFranklin.txt`).
+
 ## libusb (LGPL-2.1-or-later)
 
 The Windows host statically links libusb (https://libusb.info, source:

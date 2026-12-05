@@ -95,7 +95,7 @@ drag it to where it sits next to your main screen.
 | No second monitor appears, the main screen is mirrored instead | The virtual display driver is missing: run the installer again. |
 | Wrong or lost PIN | Dashboard > **USB Tethering & Wi-Fi Pairing** > **New PIN**. |
 | Picture is blurry or stutters on Wi-Fi | Use **USB Tethering**, or use 5 GHz Wi-Fi close to the router with bitrate on **Auto**. |
-| A window is stuck on a screen you cannot see | Press `Win + P` and choose **PC screen only**, or start XDisplay and quit it from the tray. |
+| A window is stuck on a screen you cannot see | Press `Win + P` and choose **PC screen only**, or start XDisplay and choose **End XDisplay** (on the dashboard or in the tray menu). |
 | Installing the APK fails with "conflicts with an existing package" | An older build signed with a different key is installed. Uninstall XDisplay from the device first. |
 
 Logs are in `%LOCALAPPDATA%\XDisplay\logs` (Start menu > XDisplay > Log files). Please attach

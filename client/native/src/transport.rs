@@ -1010,15 +1010,24 @@ impl Link {
                                     let rtt = now_us().saturating_sub(send_timestamp_us);
                                     rx_rtt.store(rtt, Ordering::Relaxed);
                                 }
-                                ControlMessage::SessionTaken { by_device } => {
-                                    log::info!("Session taken over by '{}'", by_device);
+                                ctrl @ (ControlMessage::SessionTaken { .. } | ControlMessage::HostEnded) => {
+                                    let message = match ctrl {
+                                        ControlMessage::SessionTaken { by_device } => {
+                                            log::info!("Session taken over by '{}'", by_device);
+                                            format!("{by_device} is now using this PC's screen.")
+                                        }
+                                        _ => {
+                                            log::info!("XDisplay was ended on the PC");
+                                            "XDisplay was ended on the PC. Start it there again to reconnect.".to_string()
+                                        }
+                                    };
                                     // Same as `fail`: stop retrying this attempt, unless the user
                                     // already started a newer one.
                                     let mut cfg = rx_config.lock().unwrap_or_else(|e| e.into_inner());
                                     if rx_config_gen.load(Ordering::SeqCst) == generation {
                                         *cfg = None;
                                         if let Ok(mut err) = rx_last_error.lock() {
-                                            *err = format!("{by_device} is now using this PC's screen.");
+                                            *err = message;
                                         }
                                         rx_status.store(STATUS_TAKEN_OVER, Ordering::SeqCst);
                                     }

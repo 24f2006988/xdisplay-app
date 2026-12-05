@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#121A2C</color>
+    <!-- Keep in step with Ui.kt. -->
+    <color name="xd_board">#1B1512</color>
+    <color name="xd_newsprint">#DCCFB8</color>
+    <color name="xd_ochre">#EFBE2C</color>
+    <color name="xd_ink">#231915</color>
+    <color name="xd_ink_faded">#5E4E40</color>
+    <color name="xd_on_board">#EADFCA</color>
 </resources>

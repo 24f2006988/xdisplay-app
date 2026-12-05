@@ -34,21 +34,21 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 enum class PressureCurve(val label: String, val gamma: Float) {
-    LINEAR("LINEAR", 1.0f),
-    SOFT("SOFT", 0.65f),
-    FIRM("FIRM", 1.35f),
-    HARD("HARD", 1.8f)
+    LINEAR("Linear", 1.0f),
+    SOFT("Soft", 0.65f),
+    FIRM("Firm", 1.35f),
+    HARD("Hard", 1.8f)
 }
 
 enum class BarrelButtonMapping(val label: String) {
-    RIGHT_CLICK("R-CLICK"),
-    ERASER("ERASER")
+    RIGHT_CLICK("Right click"),
+    ERASER("Eraser")
 }
 
 enum class TouchMode(val label: String) {
-    ALL_TOUCH("ALL TOUCH"),
-    PEN_ONLY("PEN ONLY"),
-    TWO_FINGER_SCROLL("2F SCROLL")
+    ALL_TOUCH("Touch and pen"),
+    PEN_ONLY("Pen only"),
+    TWO_FINGER_SCROLL("Two-finger scroll")
 }
 
 class MainActivity : Activity(), SurfaceHolder.Callback, View.OnTouchListener, View.OnGenericMotionListener {

@@ -6,56 +6,117 @@
     <gpu>
         <friendlyname>default</friendlyname>
     </gpu>
-    <global>
-        <!-- Each resolution below specifies 60 Hz; global adds 90/120/144 Hz (4 rates * 33 sizes = 132 modes).
-             Keep total modes well below ~200 so Windows IddCxMonitorArrival never fails with STATUS_NOT_SUPPORTED. -->
-        <g_refresh_rate>90</g_refresh_rate>
-        <g_refresh_rate>120</g_refresh_rate>
-        <g_refresh_rate>144</g_refresh_rate>
-    </global>
+    <!-- HARD LIMIT: the bundled MttVDD build offers NO modes at all (or crashes) when the list
+         holds more than 100 modes (tested 2026-12-05: 99 and 100 work; 104, 125, 132, 150 fail).
+         A <g_refresh_rate> multiplies every size, so there are none: every mode is listed below
+         and the host reads the rates offered per size. Current total: 98 modes.
+         test_device_matrix_e2e enforces the limit. -->
     <resolutions>
-        <!-- 16:9 standard -->
-        <resolution><width>1920</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>3840</width><height>2160</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1600</width><height>900</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1366</width><height>768</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1280</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
-
-        <!-- 16:10 / 5:3 tablets (Galaxy Tab S/A, Lenovo Tab, Xiaomi Pad 5/6, Redmi Pad) -->
-        <resolution><width>1280</width><height>800</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1340</width><height>800</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1920</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2304</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2560</width><height>1536</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2560</width><height>1600</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2800</width><height>1752</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2880</width><height>1800</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2944</width><height>1840</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2960</width><height>1848</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2000</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
-
-        <!-- 3:2 tablets (Xiaomi Pad 7 / 6S Pro 3200x2136, Surface Pro) -->
+        <!-- Common tablet and phone panels: 60 / 90 / 120 / 144 Hz (16 sizes x 4 = 64 modes) -->
+        <!-- 3:2 (Xiaomi Pad 7 / 6S Pro, Surface Pro) -->
         <resolution><width>3200</width><height>2136</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>3200</width><height>2136</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>3200</width><height>2136</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>3200</width><height>2136</height><refresh_rate>144</refresh_rate></resolution>
         <resolution><width>2880</width><height>1920</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1920</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1920</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1920</height><refresh_rate>144</refresh_rate></resolution>
         <resolution><width>2400</width><height>1600</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2160</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1800</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
-
-        <!-- 7:5, 6:5 foldables & 4:3 tablets (OnePlus Pad, Galaxy Z Fold / Pixel Fold, iPad sizes) -->
+        <resolution><width>2400</width><height>1600</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2400</width><height>1600</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2400</width><height>1600</height><refresh_rate>144</refresh_rate></resolution>
+        <!-- 16:10 / 5:3 (Galaxy Tab S/A, Lenovo Tab / Legion, Xiaomi Pad 5/6, Redmi Pad) -->
+        <resolution><width>2960</width><height>1848</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2960</width><height>1848</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2960</width><height>1848</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2960</width><height>1848</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>2944</width><height>1840</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2944</width><height>1840</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2944</width><height>1840</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2944</width><height>1840</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1800</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1800</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1800</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2880</width><height>1800</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>2800</width><height>1752</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2800</width><height>1752</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2800</width><height>1752</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2800</width><height>1752</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1600</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1600</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1600</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1600</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>2304</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2304</width><height>1440</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2304</width><height>1440</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2304</width><height>1440</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>2000</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2000</width><height>1200</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2000</width><height>1200</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2000</width><height>1200</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>1920</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1920</width><height>1200</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>1920</width><height>1200</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1920</width><height>1200</height><refresh_rate>144</refresh_rate></resolution>
+        <resolution><width>1340</width><height>800</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1340</width><height>800</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>1340</width><height>800</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1340</width><height>800</height><refresh_rate>144</refresh_rate></resolution>
+        <!-- 7:5 (OnePlus Pad / Pad 2 / Pad Go) -->
         <resolution><width>3000</width><height>2120</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>3000</width><height>2120</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>3000</width><height>2120</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>3000</width><height>2120</height><refresh_rate>144</refresh_rate></resolution>
         <resolution><width>2800</width><height>2000</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2800</width><height>2000</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2800</width><height>2000</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2800</width><height>2000</height><refresh_rate>144</refresh_rate></resolution>
         <resolution><width>2408</width><height>1720</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2160</width><height>1800</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2732</width><height>2048</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2048</width><height>1536</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>1024</width><height>768</height><refresh_rate>60</refresh_rate></resolution>
-
-        <!-- Phones (19.5:9 / 20:9) -->
-        <resolution><width>1600</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
-        <resolution><width>2340</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2408</width><height>1720</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2408</width><height>1720</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2408</width><height>1720</height><refresh_rate>144</refresh_rate></resolution>
+        <!-- 20:9 phones -->
         <resolution><width>2400</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2400</width><height>1080</height><refresh_rate>90</refresh_rate></resolution>
+        <resolution><width>2400</width><height>1080</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2400</width><height>1080</height><refresh_rate>144</refresh_rate></resolution>
+
+        <!-- Monitors, fallbacks and rarer panels: 60 / 120 Hz (17 sizes x 2 = 34 modes) -->
+        <resolution><width>1920</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1920</width><height>1080</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1440</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>3840</width><height>2160</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>3840</width><height>2160</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1600</width><height>900</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1600</width><height>900</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1366</width><height>768</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1366</width><height>768</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1280</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1280</width><height>720</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1280</width><height>800</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1280</width><height>800</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1536</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2560</width><height>1536</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2160</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2160</width><height>1440</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1800</width><height>1200</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1800</width><height>1200</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2160</width><height>1800</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2160</width><height>1800</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2732</width><height>2048</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2732</width><height>2048</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2048</width><height>1536</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2048</width><height>1536</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1024</width><height>768</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1024</width><height>768</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>1600</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>1600</width><height>720</height><refresh_rate>120</refresh_rate></resolution>
+        <resolution><width>2340</width><height>1080</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>2340</width><height>1080</height><refresh_rate>120</refresh_rate></resolution>
         <resolution><width>3200</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+        <resolution><width>3200</width><height>1440</height><refresh_rate>120</refresh_rate></resolution>
     </resolutions>
     <options>
         <CustomEdid>false</CustomEdid>

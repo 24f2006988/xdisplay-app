@@ -1,7 +1,7 @@
 //! Multi-device and multi-OEM compatibility E2E test suite.
 //!
 //! Verifies:
-//! 1. Real `driver/vdd_settings.xml` mode count (< 200 IddCx limit) and exact/closest resolution
+//! 1. Real `driver/vdd_settings.xml` mode count (<= 100, the MttVDD limit) and exact/closest resolution
 //!    + refresh rate selection across 30+ Android tablet, phone, and foldable profiles.
 //! 2. Real `TransportServer` session lifecycle across diverse simulated devices (Xiaomi Pad 7,
 //!    Samsung Tab S10 Ultra, Galaxy Z Fold 6, OnePlus Pad 2, Fire HD 8 low-spec H.264, Budget
@@ -72,21 +72,21 @@ fn check(name: &str, ok: bool) -> Result<()> {
     }
 }
 
-fn parse_vdd_xml(xml: &str) -> (Vec<(u32, u32)>, Vec<u32>, usize) {
-    let mut global_rates = vec![60u32];
+/// Sizes the driver offers, the rates it offers for each size, and the total mode count, the
+/// way MttVDD builds them: every `<resolution>` row's own rate plus every `<g_refresh_rate>`.
+fn parse_vdd_xml(xml: &str) -> (Vec<(u32, u32)>, Vec<((u32, u32), Vec<u32>)>, usize) {
+    let mut global_rates = Vec::new();
     for line in xml.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("<g_refresh_rate>") {
             if let Some(val) = rest.strip_suffix("</g_refresh_rate>") {
                 if let Ok(hz) = val.parse::<u32>() {
-                    if !global_rates.contains(&hz) {
-                        global_rates.push(hz);
-                    }
+                    global_rates.push(hz);
                 }
             }
         }
     }
-    let mut sizes = Vec::new();
+    let mut rates_by_size: Vec<((u32, u32), Vec<u32>)> = Vec::new();
     for line in xml.lines() {
         let t = line.trim();
         if !t.contains("<resolution>") {
@@ -99,12 +99,25 @@ fn parse_vdd_xml(xml: &str) -> (Vec<(u32, u32)>, Vec<u32>, usize) {
             let e = t[s..].find(&close)?;
             t[s..s + e].parse().ok()
         };
-        if let (Some(w), Some(h)) = (extract("width"), extract("height")) {
-            sizes.push((w, h));
+        if let (Some(w), Some(h), Some(hz)) = (extract("width"), extract("height"), extract("refresh_rate")) {
+            let idx = match rates_by_size.iter().position(|(s, _)| *s == (w, h)) {
+                Some(i) => i,
+                None => {
+                    rates_by_size.push(((w, h), Vec::new()));
+                    rates_by_size.len() - 1
+                }
+            };
+            let rates = &mut rates_by_size[idx].1;
+            for r in std::iter::once(hz).chain(global_rates.iter().copied()) {
+                if !rates.contains(&r) {
+                    rates.push(r);
+                }
+            }
         }
     }
-    let total_modes = sizes.len() * global_rates.len();
-    (sizes, global_rates, total_modes)
+    let sizes = rates_by_size.iter().map(|(s, _)| *s).collect();
+    let total_modes = rates_by_size.iter().map(|(_, r)| r.len()).sum();
+    (sizes, rates_by_size, total_modes)
 }
 
 async fn send_plain(w: &mut WriteHalf<TcpStream>, msg: &ControlMessage) -> Result<()> {
@@ -182,8 +195,9 @@ async fn main() -> Result<()> {
     // 1. Validate real driver/vdd_settings.xml against 30+ Android devices
     let vdd_xml = include_str!("../../../driver/vdd_settings.xml");
     let (vdd_sizes, vdd_rates, total_modes) = parse_vdd_xml(vdd_xml);
-    println!("  vdd_settings.xml: {} resolutions x {} rates = {} total modes", vdd_sizes.len(), vdd_rates.len(), total_modes);
-    check("VDD total modes safely below IddCx 200-mode ceiling", total_modes > 0 && total_modes < 180)?;
+    println!("  vdd_settings.xml: {} resolutions, {} total modes", vdd_sizes.len(), total_modes);
+    // The bundled MttVDD offers no modes at all above 100 (99/100 work; 104+ fail, tested 2026-12-05).
+    check("VDD total modes within the driver's 100-mode limit", total_modes > 0 && total_modes <= 100)?;
 
     // Ensure virtual_display::pick_panel_size matches our device matrix cleanly.
     let matrix = vec![
@@ -262,7 +276,11 @@ async fn main() -> Result<()> {
     // Check pick_panel_size + pick_driver_hz on every case against real vdd_settings.xml!
     for case in &matrix {
         let picked_size = virtual_display::pick_panel_size(&vdd_sizes, case.panel_w, case.panel_h);
-        let picked_hz = virtual_display::pick_driver_hz(&vdd_rates, case.reported_hz);
+        let size_rates = picked_size
+            .and_then(|s| vdd_rates.iter().find(|(size, _)| *size == s))
+            .map(|(_, r)| r.as_slice())
+            .unwrap_or(&[]);
+        let picked_hz = virtual_display::pick_driver_hz(size_rates, case.reported_hz);
         check(
             &format!("{} -> VDD {:?} @ {}Hz", case.name, picked_size, picked_hz),
             picked_size == Some(case.expected_vdd_size) && picked_hz == case.expected_vdd_hz,

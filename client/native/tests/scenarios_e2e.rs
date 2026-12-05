@@ -486,6 +486,58 @@ fn scenario_usb_tether_replug_endpoint_switch_and_session_taken() {
 }
 
 #[test]
+fn scenario_host_ended_stops_reconnecting_and_says_so() {
+    // "End XDisplay" on the PC: the tablet must stop retrying instead of waiting for a host
+    // that is gone, and tell the user where to restart it.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = accepts.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = stop.clone();
+    let srv = thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    accepts_srv.fetch_add(1, Ordering::SeqCst);
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_nodelay(true).unwrap();
+                    if let Ok(Some((mut sealer, _, _))) =
+                        accept_encrypted_handshake(&mut stream, TEST_PIN, Some(TEST_SECRET))
+                    {
+                        thread::sleep(Duration::from_millis(80));
+                        let _ = send_ctrl(&mut stream, &ControlMessage::HostEnded, Some(&mut sealer));
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = TransportClient::new();
+    client.start(base_config(port, None, vec![(TEST_HOST_ID, TEST_SECRET)]));
+    assert!(
+        wait_for_status(&client, STATUS_TAKEN_OVER, Duration::from_secs(3)),
+        "expected the session to end for good (got {})",
+        client.get_status()
+    );
+    assert!(
+        client.last_error().contains("ended on the PC"),
+        "expected the ended-on-PC message, got {:?}",
+        client.last_error()
+    );
+    let count = accepts.load(Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(accepts.load(Ordering::SeqCst), count, "client must not reconnect after HostEnded");
+
+    client.stop();
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
+}
+
+#[test]
 fn scenario_rapid_discovery_restart_releases_socket_cleanly() {
     let disc = Discovery::default();
     disc.set_interfaces("192.168.42.129|192.168.42.255|24|usb\n192.168.1.50|192.168.1.255|24|net");

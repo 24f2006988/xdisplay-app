@@ -23,8 +23,8 @@ android {
         applicationId = "com.xdisplay"
         minSdk = 26 // Android 8.0 Oreo+ for MediaCodec low latency and modern NDK
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.2.0"
+        versionCode = 6
+        versionName = "1.3.0"
 
         ndk {
             // 64-bit and 32-bit ARM phones/tablets, plus x86_64 (Chromebooks, emulators).

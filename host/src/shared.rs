@@ -159,6 +159,10 @@ pub struct HostShared {
     pub manual_bitrate_kbps: AtomicU32,
     /// Open USB (loopback) connections, from accept until close (handshake included).
     pub usb_links: AtomicU32,
+    /// "End XDisplay" was chosen: the transport tells the tablet (`HostEnded`) and then sets
+    /// `host_end_delivered`, so the app can exit without leaving the tablet reconnecting.
+    pub host_ending: tokio::sync::Notify,
+    pub host_end_delivered: AtomicBool,
 }
 
 impl HostShared {
@@ -195,6 +199,8 @@ impl HostShared {
             chosen_bitrate_kbps: AtomicU32::new(default_kbps),
             manual_bitrate_kbps: AtomicU32::new(0),
             usb_links: AtomicU32::new(0),
+            host_ending: tokio::sync::Notify::new(),
+            host_end_delivered: AtomicBool::new(false),
         }
     }
 

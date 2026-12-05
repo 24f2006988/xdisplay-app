@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Connect screen: newsprint scraps on the warm black board (see Ui.kt). -->
+    <style name="Theme.XDisplay.Connect" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/xd_board</item>
+        <item name="android:colorBackground">@color/xd_board</item>
+        <item name="android:colorAccent">@color/xd_ochre</item>
+        <item name="android:colorPrimary">@color/xd_board</item>
+        <item name="android:colorPrimaryDark">@color/xd_board</item>
+        <item name="android:textColorPrimary">@color/xd_on_board</item>
+        <item name="android:textColorHighlight">@color/xd_ochre</item>
+        <item name="android:alertDialogTheme">@style/Theme.XDisplay.Dialog</item>
+    </style>
+
+    <!-- The PIN dialog is a newsprint scrap: ink text, ink buttons. -->
+    <style name="Theme.XDisplay.Dialog" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/xd_ink</item>
+        <item name="android:textColorPrimary">@color/xd_ink</item>
+        <item name="android:textColorSecondary">@color/xd_ink_faded</item>
+        <item name="android:textColorHighlight">@color/xd_ochre</item>
+    </style>
+</resources>
