@@ -112,7 +112,7 @@ pub fn is_aoa_device(vid: u16, pid: u16) -> bool {
 /// Vendors that make Android phones and tablets. Deliberately excludes chip and PC vendors
 /// (Qualcomm, Foxconn, Intel, Realtek...) whose IDs also appear on laptop Bluetooth, Wi-Fi and
 /// webcam modules: opening a device through UsbDk takes it away from Windows while we hold it.
-fn is_android_vendor(vid: u16) -> bool {
+pub fn is_android_vendor(vid: u16) -> bool {
     matches!(
         vid,
         0x18D1 // Google (also used by many OEMs for adb/MTP)
@@ -127,12 +127,33 @@ fn is_android_vendor(vid: u16) -> bool {
         | 0x0BB4 // HTC
         | 0x17EF // Lenovo
         | 0x0B05 // ASUS
-        | 0x1949 // Amazon
+        | 0x1949 // Amazon (Fire tablets)
         | 0x22B8 // Motorola
         | 0x0FCE // Sony
         | 0x1004 // LG
         | 0x2916 // Nothing / Yota
         | 0x19D2 // ZTE
+        | 0x0E8D // MediaTek (many budget Android tablets)
+        | 0x1782 // Unisoc / Spreadtrum (budget Android tablets)
+        | 0x2E04 // HMD / Nokia tablets
+        | 0x2A47 // TCL tablets
+        | 0x1BBB // T&A / Alcatel / TCL
+        | 0x0502 // Acer (Iconia tablets)
+        | 0x2207 // Rockchip (Onyx Boox / budget tablets)
+        | 0x2A45 // Meizu
+    )
+}
+
+/// Pure helper classifying USB interface class/subclass/protocol tuples for Android gadgets
+/// (MTP, PTP, ADB, RNDIS, MIDI streaming — excluding plain USB audio headsets/mics).
+pub fn is_android_interface_tuple(class: u8, sub_class: u8, protocol: u8) -> bool {
+    matches!(
+        (class, sub_class, protocol),
+        (0xFF, 0xFF, 0x00) // MTP
+            | (0x06, 0x01, 0x01) // PTP
+            | (0xFF, 0x42, 0x01) // adb
+            | (0xE0, 0x01, 0x03) | (0xEF, 0x04, 0x01) // RNDIS
+            | (0x01, 0x03, _) // USB MIDI streaming (not audio headset/mic)
     )
 }
 
@@ -161,19 +182,19 @@ fn looks_like_android(device: &Device<Context>) -> bool {
     for iface in config.interfaces() {
         for alt in iface.descriptors() {
             interfaces += 1;
-            android_function |= matches!(
-                (alt.class_code(), alt.sub_class_code(), alt.protocol_code()),
-                (0xFF, 0xFF, 0x00) // MTP
-                    | (0x06, 0x01, 0x01) // PTP
-                    | (0xFF, 0x42, 0x01) // adb
-                    | (0xE0, 0x01, 0x03) | (0xEF, 0x04, 0x01) // RNDIS
-                    | (0x01, _, _) // MIDI / audio
+            android_function |= is_android_interface_tuple(
+                alt.class_code(),
+                alt.sub_class_code(),
+                alt.protocol_code(),
             );
         }
     }
     // A tablet set to "no data transfer" exposes no function at all; only trust that from
     // vendors that make nothing but phones and tablets.
-    let phone_only_vendor = !matches!(desc.vendor_id(), 0x04E8 | 0x17EF | 0x0B05 | 0x12D1 | 0x1004 | 0x0FCE);
+    let phone_only_vendor = !matches!(
+        desc.vendor_id(),
+        0x04E8 | 0x17EF | 0x0B05 | 0x12D1 | 0x1004 | 0x0FCE | 0x0E8D | 0x1782 | 0x0502 | 0x2207
+    );
     android_function || (interfaces == 0 && phone_only_vendor)
 }
 
@@ -699,10 +720,27 @@ mod tests {
     fn laptop_chip_vendors_are_never_touched() {
         assert!(is_android_vendor(0x18D1));
         assert!(is_android_vendor(0x2717));
+        assert!(is_android_vendor(0x0E8D)); // MediaTek tablets
+        assert!(is_android_vendor(0x1782)); // Unisoc tablets
+        assert!(is_android_vendor(0x2E04)); // HMD / Nokia
+        assert!(is_android_vendor(0x2A47)); // TCL
         assert!(!is_android_vendor(0x046D)); // Logitech mouse
         assert!(!is_android_vendor(0x0489)); // Foxconn Bluetooth modules
         assert!(!is_android_vendor(0x05C6)); // Qualcomm radios
         assert!(!is_android_vendor(0x8087)); // Intel Bluetooth
+    }
+
+    #[test]
+    fn interface_classifier_accepts_android_and_rejects_usb_headsets() {
+        assert!(is_android_interface_tuple(0xFF, 0xFF, 0x00)); // MTP
+        assert!(is_android_interface_tuple(0x06, 0x01, 0x01)); // PTP
+        assert!(is_android_interface_tuple(0xFF, 0x42, 0x01)); // ADB
+        assert!(is_android_interface_tuple(0xE0, 0x01, 0x03)); // RNDIS
+        assert!(is_android_interface_tuple(0xEF, 0x04, 0x01)); // RNDIS
+        assert!(is_android_interface_tuple(0x01, 0x03, 0x00)); // USB MIDI streaming
+        assert!(!is_android_interface_tuple(0x01, 0x01, 0x00)); // USB Audio control (headset/mic)
+        assert!(!is_android_interface_tuple(0x01, 0x02, 0x00)); // USB Audio streaming (headset/mic)
+        assert!(!is_android_interface_tuple(0x03, 0x01, 0x02)); // HID mouse
     }
 
     #[test]

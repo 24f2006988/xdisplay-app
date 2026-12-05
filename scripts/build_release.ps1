@@ -9,6 +9,14 @@
     Needs: Rust (with the Android targets and cargo-ndk), the Android SDK + NDK, JDK 17 and
     Inno Setup 6. The APK is signed when a keystore is configured (see client/app/build.gradle.kts:
     XDISPLAY_KEYSTORE_PROPERTIES or client/keystore.properties); otherwise it is left unsigned.
+    The Google Play bundle (.aab) is built alongside the APK.
+
+    Windows Authenticode signing is optional: set XDISPLAY_SIGN_ARGS to the arguments for
+    `signtool sign` (everything except the file name), for example
+      /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /sha1 <certificate thumbprint>
+    or the /dlib + /dmdf arguments of Azure Trusted Signing. The host executable is then signed
+    before it is packaged and the installer after it is built. Without it both stay unsigned
+    (Windows SmartScreen shows "Unknown publisher").
 .PARAMETER SkipTests
     Skip the unit tests.
 #>
@@ -46,6 +54,24 @@ if (-not $iscc) { throw "Inno Setup 6 not found (winget install JRSoftware.InnoS
 
 New-Item -ItemType Directory -Force $dist | Out-Null
 
+$signArgs = $env:XDISPLAY_SIGN_ARGS
+$signtool = $null
+if ($signArgs) {
+    $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
+        Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+    if (-not $signtool) { throw "XDISPLAY_SIGN_ARGS is set but signtool.exe was not found (install the Windows SDK)." }
+} else {
+    Write-Warning "XDISPLAY_SIGN_ARGS is not set: the Windows host and installer will be unsigned."
+}
+function Sign-File($path) {
+    if (-not $signtool) { return }
+    $argList = @("sign") + ($signArgs -split '\s+' | Where-Object { $_ }) + @($path)
+    & $signtool @argList
+    if ($LASTEXITCODE -ne 0) { throw "signtool failed for $path (exit code $LASTEXITCODE)" }
+    & $signtool verify /pa $path | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "signature verification failed for $path" }
+}
+
 if (-not $SkipTests) {
     Step "Tests"
     Run cargo @("test", "--release", "--workspace")
@@ -62,6 +88,12 @@ $apk = @("app-release.apk", "app-release-unsigned.apk") | ForEach-Object { Join-
 if (-not $apk) { throw "No APK produced in $apkDir" }
 if ($apk -like "*unsigned*") { Write-Warning "The APK is unsigned (no keystore configured); Android will not install it as is." }
 Copy-Item $apk (Join-Path $dist "XDisplay-$version.apk") -Force
+
+Step "Google Play bundle"
+Run (Join-Path $root "client\gradlew.bat") @("bundleRelease", "--console=plain") (Join-Path $root "client")
+$aab = Join-Path $root "client\app\build\outputs\bundle\release\app-release.aab"
+if (-not (Test-Path $aab)) { throw "No app bundle produced at $aab" }
+Copy-Item $aab (Join-Path $dist "XDisplay-$version.aab") -Force
 
 Step "Windows host"
 $defaultHostExe = Join-Path $root "target\release\xdisplay-host.exe"
@@ -84,11 +116,14 @@ if ($hostLocked) {
     $hostExeForInstaller = $defaultHostExe
 }
 
+Sign-File $hostExeForInstaller
+
 Step "Windows installer"
 Run $iscc @("/Q", "/DMyAppVersion=$version", "/DHostExe=$hostExeForInstaller", (Join-Path $root "installer\xdisplay_setup.iss"))
+Sign-File (Join-Path $dist "XDisplay-Setup-$version.exe")
 
 Step "Checksums"
-$files = @("XDisplay-$version.apk", "XDisplay-Setup-$version.exe")
+$files = @("XDisplay-$version.apk", "XDisplay-$version.aab", "XDisplay-Setup-$version.exe")
 $lines = foreach ($f in $files) {
     $hash = (Get-FileHash (Join-Path $dist $f) -Algorithm SHA256).Hash.ToLower()
     "$hash  $f"

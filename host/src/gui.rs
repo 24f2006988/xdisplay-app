@@ -11,14 +11,16 @@ use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWINDOWATTRIBUTE};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen,
-    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, InvalidateRect,
-    RoundRect, SelectObject, SetBkMode, SetTextColor,
-    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, PAINTSTRUCT,
-    PS_SOLID, SRCCOPY, TRANSPARENT,
+    CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect,
+    AddFontMemResourceEx, GetStockObject, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx,
+    Polygon, SelectObject, SetDIBitsToDevice, SetGraphicsMode, SetWorldTransform, GM_ADVANCED, XFORM, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    SetBkMode, SetTextColor, DRAW_TEXT_FORMAT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_RIGHT, DT_SINGLELINE, DT_VCENTER, HDC, HFONT, NULL_PEN, PAINTSTRUCT, PS_SOLID, SRCCOPY,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Shell::{
     Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
@@ -30,7 +32,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterWindowMessageW, TranslateMessage, HICON, HMENU, IDI_APPLICATION, MF_BYPOSITION, MF_GRAYED, MF_SEPARATOR, MF_STRING,
     MSG, SW_HIDE, SW_RESTORE, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON,
     WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ENDSESSION, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NULL, WM_PAINT, WM_RBUTTONUP, WM_TIMER, WM_USER, WNDCLASSW,
     MessageBoxW, IDYES, MB_ICONQUESTION, MB_YESNO, WS_CAPTION, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
     WS_VISIBLE,
 };
@@ -70,10 +72,6 @@ unsafe fn tray_icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
     nid
 }
 
-/// Interactive stylus test area; the mouse handler and the painter must agree on it.
-const TEST_BOX: RECT = RECT { left: 24, top: 520, right: 720, bottom: 600 };
-const PAIRING_CARD: RECT = RECT { left: 24, top: 392, right: 720, bottom: 472 };
-
 // Menu IDs
 const ID_TRAY_DASHBOARD: usize = 1000;
 const ID_TRAY_STATUS: usize = 1001;
@@ -97,8 +95,8 @@ enum ActionId {
     MinimizeToTray,
     NewPin,
     ForgetTablets,
-    #[allow(dead_code)]
-    ExitApp,
+    /// Cleans up (tablet told, monitor detached, adb mapping removed) and quits.
+    EndXDisplay,
 }
 
 struct ButtonDef {
@@ -112,7 +110,7 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
 }
 
-fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
     COLORREF((r as u32) | ((g as u32) << 8) | ((b as u32) << 16))
 }
 
@@ -255,6 +253,7 @@ pub fn spawn_adb_watcher(shared: Arc<HostShared>) {
                     continue;
                 };
 
+                ADB_TRACKER_PID.store(child.id(), Ordering::SeqCst);
                 let Some(stdout) = child.stdout.take() else {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -315,16 +314,59 @@ fn cached_network_addresses() -> (Vec<Ipv4Addr>, Vec<Ipv4Addr>) {
     (tethers, lans)
 }
 
-unsafe fn exit_app_cleanly(hwnd: HWND) -> ! {
+unsafe fn confirm_end(hwnd: HWND) -> bool {
+    let text = to_wide_null(
+        "End XDisplay?\n\nThe tablet disconnects, its screen is taken off this PC, and XDisplay closes. \
+         Start XDisplay again to reconnect.",
+    );
+    let title = to_wide_null("XDisplay");
+    MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION) == IDYES
+}
+
+/// Ends XDisplay and leaves nothing behind: the tablet is told (so it stops reconnecting), the
+/// tablet's monitor is taken off the desktop, the adb port mapping and the adb device tracker
+/// are removed, and the tray icon goes before the process exits.
+unsafe fn end_xdisplay(hwnd: HWND) -> ! {
+    info!("End XDisplay: cleaning up");
+    let _ = ShowWindow(hwnd, SW_HIDE);
     if let Some(shared) = GLOBAL_SHARED.get() {
+        shared.host_ending.notify_one();
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while !shared.host_end_delivered.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
         shared.is_running.store(false, Ordering::SeqCst);
+        shared.client_connected.store(false, Ordering::SeqCst);
     }
     let _ = KillTimer(hwnd, TIMER_TELEMETRY);
     let nid = tray_icon_data(hwnd);
     let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
     crate::capture::virtual_display::detach();
+    remove_adb_reverse();
+    let tracker = ADB_TRACKER_PID.swap(0, Ordering::SeqCst);
+    if tracker != 0 {
+        let _ = Command::new("taskkill")
+            .args(["/PID", &tracker.to_string(), "/F"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output();
+    }
+    info!("End XDisplay: done");
+    // Let the log thread write the last lines out.
+    thread::sleep(Duration::from_millis(150));
     PostQuitMessage(0);
     std::process::exit(0);
+}
+
+/// The `adb track-devices` child, so ending XDisplay does not leave it running.
+static ADB_TRACKER_PID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Undoes `run_adb_reverse` on every attached tablet.
+fn remove_adb_reverse() {
+    match adb_command().args(["reverse", "--remove", "tcp:59100"]).creation_flags(CREATE_NO_WINDOW).output() {
+        Ok(out) if out.status.success() => info!("Removed the adb reverse mapping"),
+        Ok(_) => {} // no tablet attached, or the mapping was already gone
+        Err(_) => {} // adb not installed
+    }
 }
 
 fn set_status(msg: impl Into<String>) {
@@ -333,7 +375,7 @@ fn set_status(msg: impl Into<String>) {
 
 pub fn spawn_gui_dashboard(shared: Arc<HostShared>, show_window: bool) {
     let _ = GLOBAL_SHARED.set(shared.clone());
-    set_status("Ready for tablet connection over USB or Wi-Fi");
+    set_status("Plug in the tablet with USB tethering on, or open XDisplay on it over Wi-Fi.");
 
     thread::Builder::new()
         .name("xdisplay-gui-dashboard".into())
@@ -354,9 +396,9 @@ pub fn spawn_gui_dashboard(shared: Arc<HostShared>, show_window: bool) {
 
                 let _ = RegisterClassW(&wnd_class);
 
-                // Window dimensions: 760 x 690 px
+                // Sized for the monitor's DPI right after creation (see `fit_to_dpi`).
                 let win_w = 760;
-                let win_h = 690;
+                let win_h = 742;
                 let title = to_wide_null("XDisplay");
                 let visible = if show_window { WS_VISIBLE } else { WINDOW_STYLE(0) };
 
@@ -380,8 +422,9 @@ pub fn spawn_gui_dashboard(shared: Arc<HostShared>, show_window: bool) {
                         return;
                     }
                 };
+                fit_to_dpi(hwnd, windows::Win32::UI::HiDpi::GetDpiForWindow(hwnd), None);
 
-                // Enable Windows 10/11 immersive dark mode title bar
+                // Dark title bar in the night sky's colour (Windows 11; ignored on 10).
                 let dark_mode: i32 = 1;
                 let _ = DwmSetWindowAttribute(
                     hwnd,
@@ -389,6 +432,15 @@ pub fn spawn_gui_dashboard(shared: Arc<HostShared>, show_window: bool) {
                     &dark_mode as *const _ as *const _,
                     std::mem::size_of::<i32>() as u32,
                 );
+                for (attr, color) in [(35, SKY_TOP), (36, ON_BOARD)] {
+                    // DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR
+                    let _ = DwmSetWindowAttribute(
+                        hwnd,
+                        DWMWINDOWATTRIBUTE(attr),
+                        &color as *const _ as *const _,
+                        std::mem::size_of::<COLORREF>() as u32,
+                    );
+                }
 
                 // System tray icon (added again whenever Explorer restarts).
                 let taskbar_created = to_wide_null("TaskbarCreated");
@@ -468,15 +520,21 @@ unsafe extern "system" fn dashboard_window_proc(
         // The whole client area is repainted from an off-screen buffer; letting Windows erase
         // it first is what made the dashboard flash on every telemetry tick.
         WM_ERASEBKGND => LRESULT(1),
+        // Moved to a monitor with another scale: take the size Windows suggests, which keeps the
+        // layout the same size relative to the text around it.
+        WM_DPICHANGED => {
+            let dpi = (wparam.0 & 0xFFFF) as u32;
+            let suggested = &*(lparam.0 as *const RECT);
+            fit_to_dpi(hwnd, dpi, Some((suggested.left, suggested.top)));
+            LRESULT(0)
+        }
         WM_LBUTTONDOWN => {
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (x, y) = to_layout(hwnd, lparam);
             handle_click(hwnd, x, y);
             LRESULT(0)
         }
         WM_MOUSEMOVE => {
-            let x = (lparam.0 & 0xFFFF) as i16 as i32;
-            let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+            let (x, y) = to_layout(hwnd, lparam);
             // Check if cursor is inside the test canvas area
             if (TEST_BOX.left..=TEST_BOX.right).contains(&x) && (TEST_BOX.top..=TEST_BOX.bottom).contains(&y) {
                 let pressure = if (wparam.0 & 0x0001) != 0 { 0.85f32 } else { 0.25f32 };
@@ -485,7 +543,7 @@ unsafe extern "system" fn dashboard_window_proc(
                 if *pos != next {
                     *pos = next;
                     drop(pos);
-                    let _ = InvalidateRect(hwnd, Some(&TEST_BOX), false);
+                    let _ = InvalidateRect(hwnd, None, false);
                 }
             }
             LRESULT(0)
@@ -500,11 +558,11 @@ unsafe extern "system" fn dashboard_window_proc(
                 ID_TRAY_ADB_REVERSE => {
                     let port = GLOBAL_SHARED.get().map_or(59100, |s| s.tcp_port.load(Ordering::Relaxed));
                     run_adb_reverse(port);
-                    set_status(format!("Executed: adb reverse tcp:59100 tcp:{port}"));
+                    set_status(format!("Ran adb reverse for port {port}."));
                     let _ = InvalidateRect(hwnd, None, false);
                 }
                 ID_TRAY_EXIT => {
-                    exit_app_cleanly(hwnd);
+                    end_xdisplay(hwnd);
                 }
                 _ => {}
             }
@@ -530,9 +588,9 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     };
 
     let title = to_wide_null("XDisplay");
-    let dash_str = to_wide_null("🖥️ Open Dashboard");
-    let adb_str = to_wide_null("⚡ Run ADB Reverse (Port 59100)");
-    let exit_str = to_wide_null("✕ Exit XDisplay");
+    let dash_str = to_wide_null("Open XDisplay");
+    let adb_str = to_wide_null("Run adb reverse");
+    let exit_str = to_wide_null("End XDisplay");
 
     let _ = InsertMenuW(menu, 0, MF_BYPOSITION | MF_GRAYED, ID_TRAY_STATUS, PCWSTR(title.as_ptr()));
     let _ = InsertMenuW(menu, 1, MF_BYPOSITION | MF_SEPARATOR, 0, PCWSTR::null());
@@ -555,27 +613,6 @@ unsafe fn show_tray_menu(hwnd: HWND) {
     );
     let _ = PostMessageW(hwnd, WM_NULL, WPARAM(0), LPARAM(0));
     let _ = DestroyMenu(menu);
-}
-
-unsafe fn create_font(size: i32, bold: bool) -> HFONT {
-    let weight = if bold { 700 } else { 400 };
-    let font_name = to_wide_null("Segoe UI");
-    CreateFontW(
-        size,
-        0,
-        0,
-        0,
-        weight,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        0,
-        PCWSTR(font_name.as_ptr()),
-    )
 }
 
 unsafe fn draw_text_helper(
@@ -628,332 +665,466 @@ unsafe fn paint_buffered(hwnd: HWND, hdc: HDC, dirty: &RECT) {
     let _ = DeleteDC(mem_dc);
 }
 
+// ---------------------------------------------------------------------------------------------
+// Look: a cut-paper collage (see collage.rs). Torn newsprint scraps on a warm black board; the
+// one thing to do next sits on ochre; the dusk horizon across the top lights up while a tablet
+// is streaming. Keep the colours in step with client/app/src/main/java/com/xdisplay/Ui.kt.
+// ---------------------------------------------------------------------------------------------
+
+const fn c(v: crate::collage::Rgb) -> COLORREF {
+    rgb(v.0, v.1, v.2)
+}
+const BOARD: COLORREF = c(crate::collage::BOARD);
+const NEWSPRINT: COLORREF = c(crate::collage::NEWSPRINT);
+const OCHRE: COLORREF = c(crate::collage::OCHRE);
+const INK: COLORREF = c(crate::collage::INK);
+const INK_FADED: COLORREF = c(crate::collage::INK_FADED);
+const RUST: COLORREF = c(crate::collage::RUST);
+const FIBRE: COLORREF = c(crate::collage::FIBRE);
+const ON_BOARD: COLORREF = c(crate::collage::ON_BOARD);
+const ON_BOARD_MUTED: COLORREF = c(crate::collage::ON_BOARD_MUTED);
+const SKY_TOP: COLORREF = c(crate::collage::SKY_TOP);
+
+// Layout (client pixels). One left edge, a second column for facts about this PC.
+const LEFT: i32 = 28;
+const RIGHT: i32 = 716;
+const COL2: i32 = 404;
+const VALUE_X: i32 = LEFT + 118;
+const HEADER_H: i32 = 90;
+const PAIR_Y: i32 = 112;
+const STREAM_Y: i32 = 300;
+const PEN_Y: i32 = 490;
+const ACTION_Y: i32 = 614;
+const STATUS_Y: i32 = 658;
+/// The client area the layout is drawn for, at 100% scale. Everything is drawn in these units
+/// and scaled to the real client size, so the dashboard looks the same at any display scale.
+const DESIGN_W: i32 = 744;
+const DESIGN_H: i32 = 700;
+
+/// Device pixels per layout unit.
+unsafe fn ui_scale(hwnd: HWND) -> f32 {
+    let mut r = RECT::default();
+    let _ = GetClientRect(hwnd, &mut r);
+    let w = (r.right - r.left).max(1) as f32;
+    let h = (r.bottom - r.top).max(1) as f32;
+    (w / DESIGN_W as f32).min(h / DESIGN_H as f32).max(0.5)
+}
+
+/// A mouse position in layout units.
+unsafe fn to_layout(hwnd: HWND, lparam: LPARAM) -> (i32, i32) {
+    let s = ui_scale(hwnd);
+    let x = (lparam.0 & 0xFFFF) as i16 as f32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f32;
+    ((x / s) as i32, (y / s) as i32)
+}
+
+/// Sizes the window so its client area is the layout at `dpi`.
+unsafe fn fit_to_dpi(hwnd: HWND, dpi: u32, at: Option<(i32, i32)>) {
+    use windows::Win32::UI::HiDpi::AdjustWindowRectExForDpi;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
+    let dpi = if dpi == 0 { 96 } else { dpi };
+    let scale = dpi as f32 / 96.0;
+    let mut r = RECT { left: 0, top: 0, right: (DESIGN_W as f32 * scale).round() as i32, bottom: (DESIGN_H as f32 * scale).round() as i32 };
+    let _ = AdjustWindowRectExForDpi(&mut r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, false, WINDOW_EX_STYLE(0), dpi);
+    let (x, y) = at.unwrap_or_else(|| {
+        let mut w = RECT::default();
+        let _ = GetWindowRect(hwnd, &mut w);
+        (w.left, w.top)
+    });
+    let _ = SetWindowPos(hwnd, None, x, y, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    let _ = InvalidateRect(hwnd, None, false);
+}
+
+/// Pen test area; the mouse handler and the painter must agree on it.
+const TEST_BOX: RECT = RECT { left: LEFT, top: PEN_Y + 32, right: RIGHT, bottom: PEN_Y + 92 };
+
+/// The paper behind the text: scraps for the pairing, this-PC, stream and pen sections.
+fn scraps(pin_is_next: bool) -> [crate::collage::Scrap; 4] {
+    use crate::collage::{Scrap, NEWSPRINT as N, OCHRE as O};
+    [
+        Scrap { left: LEFT - 14, top: PAIR_Y - 14, right: COL2 - 22, bottom: PAIR_Y + 168, color: if pin_is_next { O } else { N }, seed: 101, tear: 5 },
+        Scrap { left: COL2 - 10, top: PAIR_Y - 8, right: RIGHT + 14, bottom: PAIR_Y + 168, color: N, seed: 102, tear: 5 },
+        Scrap { left: LEFT - 14, top: STREAM_Y - 14, right: RIGHT + 14, bottom: STREAM_Y + 172, color: N, seed: 103, tear: 5 },
+        Scrap { left: LEFT - 14, top: PEN_Y - 14, right: RIGHT + 14, bottom: PEN_Y + 106, color: N, seed: 104, tear: 5 },
+    ]
+}
+
+/// The rendered paper, reused until the window size or what it shows changes.
+struct PaperCache {
+    key: (i32, i32, bool, bool),
+    pixels: Vec<u32>,
+}
+static PAPER_CACHE: Mutex<Option<PaperCache>> = Mutex::new(None);
+
+unsafe fn draw_paper(hdc: HDC, w: i32, h: i32, live: bool, pin_is_next: bool) {
+    let mut cache = PAPER_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (w, h, live, pin_is_next);
+    if cache.as_ref().map(|c| c.key) != Some(key) {
+        // The paper is rendered at device resolution, so torn edges and grain stay sharp.
+        let s = w as f32 / DESIGN_W as f32;
+        let k = |v: i32| (v as f32 * s).round() as i32;
+        let scaled: Vec<_> = scraps(pin_is_next)
+            .iter()
+            .map(|c| crate::collage::Scrap { left: k(c.left), top: k(c.top), right: k(c.right), bottom: k(c.bottom), tear: k(c.tear).max(2), ..*c })
+            .collect();
+        let pixels = crate::collage::render(w, h, k(HEADER_H), if live { 1.0 } else { 0.0 }, &scaled);
+        *cache = Some(PaperCache { key, pixels });
+    }
+    let Some(paper) = cache.as_ref() else { return };
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // top-down rows
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let _ = SetDIBitsToDevice(
+        hdc, 0, 0, w as u32, h as u32, 0, 0, 0, h as u32,
+        paper.pixels.as_ptr() as *const _, &info, DIB_RGB_COLORS,
+    );
+}
+
+/// Registers the bundled Young Serif for this process only (nothing is installed).
+fn ensure_display_font() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        static FONT: &[u8] = include_bytes!("../assets/fonts/YoungSerif-Regular.ttf");
+        let mut count = 0u32;
+        let handle = AddFontMemResourceEx(FONT.as_ptr() as *const _, FONT.len() as u32, None, &mut count);
+        if handle.is_invalid() || count == 0 {
+            warn!("Could not load the bundled Young Serif font; headings use a system face");
+        }
+    });
+}
+
+struct Fonts {
+    title: HFONT,
+    heading: HFONT,
+    body: HFONT,
+    body_strong: HFONT,
+    small: HFONT,
+    pin: HFONT,
+}
+
+impl Fonts {
+    unsafe fn new() -> Self {
+        ensure_display_font();
+        // Young Serif is bundled; Franklin Gothic ships with Windows. A missing face falls back
+        // to the default one, which still lays out correctly.
+        Fonts {
+            title: create_font("Young Serif", 36),
+            heading: create_font("Young Serif", 20),
+            body: create_font("Franklin Gothic Book", 17),
+            body_strong: create_font("Franklin Gothic Demi", 17),
+            small: create_font("Franklin Gothic Book", 15),
+            pin: create_font("Young Serif", 50),
+        }
+    }
+
+    unsafe fn delete(&self) {
+        for f in [self.title, self.heading, self.body, self.body_strong, self.small, self.pin] {
+            let _ = DeleteObject(f);
+        }
+    }
+}
+
+unsafe fn create_font(face: &str, size: i32) -> HFONT {
+    let font_name = to_wide_null(face);
+    CreateFontW(
+        -size, // negative: character height, so sizes match across faces
+        0,
+        0,
+        0,
+        400,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        5, // CLEARTYPE_QUALITY
+        0,
+        PCWSTR(font_name.as_ptr()),
+    )
+}
+
+unsafe fn text(hdc: HDC, font: HFONT, color: COLORREF, s: &str, rect: RECT, format: DRAW_TEXT_FORMAT) {
+    SelectObject(hdc, font);
+    SetTextColor(hdc, color);
+    draw_text_helper(hdc, s, &rect, format);
+}
+
+/// One line, left aligned, vertically centred in a row of `h` pixels starting at `y`.
+unsafe fn line(hdc: HDC, font: HFONT, color: COLORREF, s: &str, x: i32, y: i32, right: i32, h: i32) {
+    text(hdc, font, color, s, RECT { left: x, top: y, right, bottom: y + h }, DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS);
+}
+
+unsafe fn text_width(hdc: HDC, font: HFONT, s: &str) -> i32 {
+    SelectObject(hdc, font);
+    let wide: Vec<u16> = OsStr::new(s).encode_wide().collect();
+    let mut size = SIZE::default();
+    let _ = GetTextExtentPoint32W(hdc, &wide, &mut size);
+    size.cx
+}
+
+unsafe fn fill_rect(hdc: HDC, rect: &RECT, color: COLORREF) {
+    let brush = CreateSolidBrush(color);
+    FillRect(hdc, rect, brush);
+    let _ = DeleteObject(brush);
+}
+
+unsafe fn fill_polygon(hdc: HDC, pts: &[POINT], color: COLORREF) {
+    let brush = CreateSolidBrush(color);
+    let old_brush = SelectObject(hdc, brush);
+    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    let _ = Polygon(hdc, pts);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
+    let _ = DeleteObject(brush);
+}
+
+/// A button: a small torn paper chip with a shadow under it. Each label tears its own way.
+unsafe fn draw_chip(hdc: HDC, r: &RECT, fill: COLORREF, shadow: COLORREF, label: &str) {
+    let seed = label.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
+    let scrap = crate::collage::Scrap { left: r.left, top: r.top, right: r.right, bottom: r.bottom, color: (0, 0, 0), seed, tear: 3 };
+    let pts: Vec<POINT> = crate::collage::torn_polygon(&scrap).into_iter().map(|(x, y)| POINT { x, y }).collect();
+    let shifted: Vec<POINT> = pts.iter().map(|p| POINT { x: p.x + 1, y: p.y + 2 }).collect();
+    fill_polygon(hdc, &shifted, shadow);
+    fill_polygon(hdc, &pts, fill);
+}
+
+/// Faint graph-paper rules inside the pen test area, like the pencil marks on an ochre sheet.
+unsafe fn draw_graph_paper(hdc: HDC, r: &RECT) {
+    let fine = CreatePen(PS_SOLID, 1, rgb(198, 184, 158));
+    let old_pen = SelectObject(hdc, fine);
+    let mut x = r.left;
+    while x <= r.right {
+        let _ = MoveToEx(hdc, x, r.top, None);
+        let _ = LineTo(hdc, x, r.bottom);
+        x += 16;
+    }
+    let mut y = r.top;
+    while y <= r.bottom {
+        let _ = MoveToEx(hdc, r.left, y, None);
+        let _ = LineTo(hdc, r.right, y);
+        y += 16;
+    }
+    SelectObject(hdc, old_pen);
+    let _ = DeleteObject(fine);
+}
+
 unsafe fn paint_dashboard(hwnd: HWND, hdc: HDC) {
     let mut rect = RECT::default();
     let _ = GetClientRect(hwnd, &mut rect);
-
-    // Color definitions
-    let bg_color = rgb(14, 18, 27);         // Dark obsidian
-    let card_bg = rgb(22, 28, 42);         // Glass card fill
-    let card_border = rgb(38, 51, 74);     // Border outline
-    let text_bright = rgb(240, 244, 250);   // Primary text
-    let text_muted = rgb(138, 156, 180);    // Secondary text
-    let cyan = rgb(0, 240, 255);           // Cyber cyan accent
-    let green = rgb(0, 230, 118);          // Active green
-    let yellow = rgb(255, 214, 0);         // Warning / Ready
-    let btn_active_bg = rgb(0, 100, 140);  // Active chip background
-
-    // Background fill
-    let bg_brush = CreateSolidBrush(bg_color);
-    FillRect(hdc, &rect, bg_brush);
-    let _ = DeleteObject(bg_brush);
-
     SetBkMode(hdc, TRANSPARENT);
 
-    let shared = match GLOBAL_SHARED.get() {
-        Some(s) => s,
-        None => return,
+    let Some(shared) = GLOBAL_SHARED.get() else {
+        fill_rect(hdc, &rect, BOARD);
+        return;
     };
 
     let is_connected = shared.client_connected.load(Ordering::Relaxed);
     let cur_fps = shared.target_fps.load(Ordering::Relaxed);
-    let cur_kbps = shared.target_bitrate_kbps.load(Ordering::Relaxed);
-    let cur_mbps = cur_kbps / 1000;
-
+    let cur_mbps = shared.target_bitrate_kbps.load(Ordering::Relaxed) / 1000;
     let (disp_w, disp_h, disp_hz, disp_left, disp_top) = {
         let d = shared.display.lock().unwrap_or_else(|e| e.into_inner());
         (d.width, d.height, d.refresh_hz, d.left, d.top)
     };
-
-    // Fonts
-    let font_title = create_font(26, true);
-    let font_section = create_font(18, true);
-    let font_body = create_font(15, false);
-    let font_small = create_font(13, false);
-    let font_badge = create_font(14, true);
-
-    // 1. Header Bar: Logo & Title
-    let old_font = SelectObject(hdc, font_title);
-    SetTextColor(hdc, text_bright);
-    let header_rect = RECT { left: 24, top: 20, right: 450, bottom: 50 };
-    draw_text_helper(hdc, "✦ XDisplay Host", &header_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, text_muted);
-    let sub_rect = RECT { left: 24, top: 48, right: 450, bottom: 68 };
-    draw_text_helper(hdc, "Use a phone or tablet as a second screen with pen input", &sub_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-    // Status Badge Pill (Right side of header)
-    let badge_rect = RECT { left: 490, top: 22, right: 720, bottom: 58 };
-    let session = shared.session.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let (badge_border_col, badge_text, badge_col) = match (&session, is_connected) {
-        (Some(info), true) => {
-            let name: String = info.device_name.chars().take(14).collect();
-            let link = match info.link {
-                LinkKind::UsbCable => "USB",
-                LinkKind::UsbTether => "USB Tether 🔒",
-                LinkKind::Wifi => "Wi-Fi 🔒",
-            };
-            (green, format!("● {name} · {link}"), green)
-        }
-        (_, true) => (green, "● CONNECTED (Streaming)".to_string(), green),
-        _ => (yellow, "○ READY (USB Tether / Wi-Fi)".to_string(), yellow),
-    };
-    draw_card_box(hdc, &badge_rect, card_bg, badge_border_col);
-    SelectObject(hdc, font_badge);
-    SetTextColor(hdc, badge_col);
-    draw_text_helper(hdc, &badge_text, &badge_rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-
-    // 2. Telemetry Grid (4 Cards)
-    let card_w = 162;
-    let card_h = 76;
-    let grid_y = 80;
-
-    // Card 1: Connection
-    let c1 = RECT { left: 24, top: grid_y, right: 24 + card_w, bottom: grid_y + card_h };
-    draw_card_box(hdc, &c1, card_bg, card_border);
-    let port_text = format!("Port {}", shared.tcp_port.load(Ordering::Relaxed));
-    draw_card_content(hdc, &c1, "TRANSPORT", &port_text, "USB Tether & Wi-Fi", cyan, text_bright, text_muted, font_small, font_section);
-
-    // Card 2: Display
-    let c2 = RECT { left: 198, top: grid_y, right: 198 + card_w, bottom: grid_y + card_h };
-    draw_card_box(hdc, &c2, card_bg, card_border);
-    let res_text = format!("{}x{} @ {}Hz", disp_w, disp_h, disp_hz);
-    let off_text = format!("Offset: ({}, {})", disp_left, disp_top);
-    draw_card_content(hdc, &c2, "DISPLAY TARGET", &res_text, &off_text, cyan, text_bright, text_muted, font_small, font_section);
-
-    // Card 3: Video Stream
-    let c3 = RECT { left: 372, top: grid_y, right: 372 + card_w, bottom: grid_y + card_h };
-    draw_card_box(hdc, &c3, card_bg, card_border);
-    let mode = if shared.bitrate_is_auto() { "Auto " } else { "" };
-    // Short enough for the card at any bitrate; the rate goes on the second line.
-    let stream_text = format!("{mode}{cur_mbps} Mbps");
-    let stream_detail = format!("{cur_fps} fps · GPU encoder");
-    draw_card_content(hdc, &c3, "VIDEO ENCODER", &stream_text, &stream_detail, cyan, text_bright, text_muted, font_small, font_section);
-
-    // Card 4: Input Digitizer
-    let c4 = RECT { left: 546, top: grid_y, right: 546 + card_w, bottom: grid_y + card_h };
-    draw_card_box(hdc, &c4, card_bg, card_border);
-    draw_card_content(hdc, &c4, "STYLUS DIGITIZER", "2D Tilt & Pressure", "Synthetic Pen & Mouse", cyan, text_bright, text_muted, font_small, font_section);
-
-    // 3. Stream Controls Section
-    let sec_y = 175;
-    SelectObject(hdc, font_section);
-    SetTextColor(hdc, text_bright);
-    let s1_rect = RECT { left: 24, top: sec_y, right: 300, bottom: sec_y + 24 };
-    draw_text_helper(hdc, "⚡ Stream Settings", &s1_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-    // FPS Chips
-    let buttons = get_buttons(shared);
-    for btn in &buttons {
-        let (fill, border, txt_col) = if btn.active {
-            (btn_active_bg, cyan, text_bright)
-        } else {
-            (card_bg, card_border, text_muted)
-        };
-        draw_button_box(hdc, &btn.rect, fill, border);
-        SelectObject(hdc, font_body);
-        SetTextColor(hdc, txt_col);
-        draw_text_helper(hdc, btn.label, &btn.rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
-    }
-
-    // 4. Quick Actions Section
-    let act_y = 280;
-    SelectObject(hdc, font_section);
-    SetTextColor(hdc, text_bright);
-    let s2_rect = RECT { left: 24, top: act_y, right: 300, bottom: act_y + 24 };
-    draw_text_helper(hdc, "🛠️ Quick Actions", &s2_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-    // 5. USB Tethering & Wi-Fi Pairing
-    let wifi_y = 365;
-    SelectObject(hdc, font_section);
-    SetTextColor(hdc, text_bright);
-    let s_wifi = RECT { left: 24, top: wifi_y, right: 440, bottom: wifi_y + 24 };
-    draw_text_helper(hdc, "📡 USB Tethering & Wi-Fi Pairing", &s_wifi, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-    draw_card_box(hdc, &PAIRING_CARD, card_bg, card_border);
-
-    let pin = shared.pairing.pin();
-    let pin_text = if pin.len() == 6 { format!("{} {}", &pin[..3], &pin[3..]) } else { pin };
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, cyan);
-    let pin_hdr = RECT { left: 38, top: PAIRING_CARD.top + 8, right: 230, bottom: PAIRING_CARD.top + 24 };
-    draw_text_helper(hdc, "PAIRING PIN", &pin_hdr, DT_LEFT | DT_SINGLELINE);
-    SelectObject(hdc, font_title);
-    SetTextColor(hdc, text_bright);
-    let pin_rect = RECT { left: 38, top: PAIRING_CARD.top + 24, right: 230, bottom: PAIRING_CARD.top + 54 };
-    draw_text_helper(hdc, &pin_text, &pin_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, text_muted);
-    let pin_hint = RECT { left: 38, top: PAIRING_CARD.top + 56, right: 240, bottom: PAIRING_CARD.top + 74 };
-    // After repeated wrong PINs pairing is paused (brute-force guard); New PIN resumes it.
-    let hint = match shared.pairing.pairing_paused() {
-        Some(left) => format!("Paused {}s after wrong PINs: New PIN", left.as_secs().max(1)),
-        None => "Enter once on a new tablet".to_string(),
-    };
-    draw_text_helper(hdc, &hint, &pin_hint, DT_LEFT | DT_SINGLELINE);
-
-    let (tether_addrs, lan_addrs) = cached_network_addresses();
-    let (addr_title, addr_text) = if !tether_addrs.is_empty() {
-        let mut parts: Vec<String> = tether_addrs.iter().take(1).map(|a| format!("USB: {a}")).collect();
-        for a in lan_addrs.iter().take(2) {
-            parts.push(a.to_string());
-        }
-        ("USB TETHERING READY · NETWORK", parts.join("  ·  "))
-    } else if !lan_addrs.is_empty() {
-        (
-            "THIS PC ON THE NETWORK",
-            lan_addrs.iter().take(3).map(|a| a.to_string()).collect::<Vec<_>>().join("  ·  "),
-        )
-    } else {
-        ("THIS PC ON THE NETWORK", "Plug in USB Tethering or connect to Wi-Fi".to_string())
-    };
-    SetTextColor(hdc, if !tether_addrs.is_empty() { green } else { cyan });
-    let addr_hdr = RECT { left: 260, top: PAIRING_CARD.top + 8, right: 545, bottom: PAIRING_CARD.top + 24 };
-    draw_text_helper(hdc, addr_title, &addr_hdr, DT_LEFT | DT_SINGLELINE);
-    SelectObject(hdc, font_body);
-    SetTextColor(hdc, text_bright);
-    let addr_rect = RECT { left: 260, top: PAIRING_CARD.top + 28, right: 545, bottom: PAIRING_CARD.top + 48 };
-    draw_text_helper(hdc, &addr_text, &addr_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, text_muted);
     let paired = shared.pairing.device_names();
-    let paired_text = match paired.len() {
-        0 => "No paired tablets yet".to_string(),
-        1 => format!("Paired: {}", paired[0]),
-        n => format!("Paired: {} and {} more", paired[0], n - 1),
+    // Nothing paired yet: the PIN is the next thing the user needs, so it sits on ochre.
+    let pin_is_next = !is_connected && paired.is_empty();
+
+    let session = shared.session.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (status, live) = match (&session, is_connected) {
+        (Some(info), true) => {
+            let name: String = info.device_name.chars().take(18).collect();
+            let link = match info.link {
+                LinkKind::UsbCable => "USB cable",
+                LinkKind::UsbTether => "USB tethering",
+                LinkKind::Wifi => "Wi-Fi",
+            };
+            (format!("Streaming to {name} over {link}"), true)
+        }
+        (_, true) => ("Streaming to a tablet".to_string(), true),
+        _ => ("Waiting for a tablet".to_string(), false),
     };
-    let paired_rect = RECT { left: 260, top: PAIRING_CARD.top + 54, right: 545, bottom: PAIRING_CARD.top + 74 };
-    draw_text_helper(hdc, &paired_text, &paired_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 
-    // 6. Stylus & Diagnostics Interactive Canvas
-    let diag_y = 490;
-    SelectObject(hdc, font_section);
-    SetTextColor(hdc, text_bright);
-    let s3_rect = RECT { left: 24, top: diag_y, right: 400, bottom: diag_y + 24 };
-    draw_text_helper(hdc, "✏️ Live Stylus & Coordinate Monitor", &s3_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    // The paper: board, horizon (lit while streaming) and the section scraps, in device pixels.
+    draw_paper(hdc, rect.right - rect.left, rect.bottom - rect.top, live, pin_is_next);
+    // Everything else is drawn in layout units and scaled by GDI, which keeps text crisp.
+    let s = ui_scale(hwnd);
+    SetGraphicsMode(hdc, GM_ADVANCED);
+    let _ = SetWorldTransform(hdc, &XFORM { eM11: s, eM12: 0.0, eM21: 0.0, eM22: s, eDx: 0.0, eDy: 0.0 });
 
-    draw_card_box(hdc, &TEST_BOX, rgb(18, 22, 34), card_border);
+    let f = Fonts::new();
+    let old_font = SelectObject(hdc, f.body);
 
-    // Info inside test canvas
-    SelectObject(hdc, font_body);
-    SetTextColor(hdc, cyan);
-    let stylus_pos = *TEST_STYLUS_POS.lock().unwrap_or_else(|e| e.into_inner());
-    let test_info = if let Some((x, y, p)) = stylus_pos {
-        format!("Live Pointer Contact: Canvas X: {} Y: {} | Pressure: {:.2} | Target Monitor: ({}, {})", x, y, p, disp_left, disp_top)
-    } else {
-        "Hover or draw here with your stylus / mouse to test digitizer input".to_string()
-    };
-    let test_lbl_rect = RECT { left: 36, top: TEST_BOX.top + 8, right: 700, bottom: TEST_BOX.top + 32 };
-    draw_text_helper(hdc, &test_info, &test_lbl_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, text_muted);
-    let help_rect = RECT { left: 36, top: TEST_BOX.top + 40, right: 700, bottom: TEST_BOX.top + 68 };
-    draw_text_helper(hdc, "✨ In drawing apps (MS Paint, Krita, Photoshop): Make sure the drawing window is placed on the extended tablet screen!", &help_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-
-    // 7. Footer Status Line
-    let footer_y = 616;
-    let status_msg = GLOBAL_STATUS_MSG.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(status_msg) = status_msg {
-        SelectObject(hdc, font_small);
-        SetTextColor(hdc, green);
-        let f_rect = RECT { left: 24, top: footer_y, right: 720, bottom: footer_y + 20 };
-        draw_text_helper(hdc, &format!("Status: {}", status_msg), &f_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
-    }
-
-    // Cleanup fonts
-    SelectObject(hdc, old_font);
-    let _ = DeleteObject(font_title);
-    let _ = DeleteObject(font_section);
-    let _ = DeleteObject(font_body);
-    let _ = DeleteObject(font_small);
-    let _ = DeleteObject(font_badge);
-}
-
-unsafe fn draw_rounded_box(hdc: HDC, rect: &RECT, fill_color: COLORREF, border_color: COLORREF, radius: i32) {
-    let brush = CreateSolidBrush(fill_color);
-    let pen = CreatePen(PS_SOLID, 1, border_color);
-    let old_brush = SelectObject(hdc, brush);
-    let old_pen = SelectObject(hdc, pen);
-
-    let _ = RoundRect(hdc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
-
+    // Header on the horizon: the name on the left, what is happening on the right, in words.
+    line(hdc, f.title, ON_BOARD, "XDisplay", LEFT, 14, 240, 46);
+    let status_w = text_width(hdc, f.body_strong, &status);
+    text(
+        hdc, f.body_strong, ON_BOARD, &status,
+        RECT { left: 250, top: 26, right: RIGHT, bottom: 50 },
+        DT_RIGHT | DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS,
+    );
+    let dot_x = (RIGHT - status_w - 18).max(236);
+    let dot = CreateSolidBrush(if live { OCHRE } else { ON_BOARD_MUTED });
+    let old_brush = SelectObject(hdc, dot);
+    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    let _ = Ellipse(hdc, dot_x, 33, dot_x + 10, 43);
     SelectObject(hdc, old_brush);
     SelectObject(hdc, old_pen);
-    let _ = DeleteObject(brush);
-    let _ = DeleteObject(pen);
-}
+    let _ = DeleteObject(dot);
 
-unsafe fn draw_card_box(hdc: HDC, rect: &RECT, fill_color: COLORREF, border_color: COLORREF) {
-    draw_rounded_box(hdc, rect, fill_color, border_color, 12);
-}
+    // Pairing (left scrap) and facts about this PC (right scrap).
+    line(hdc, f.heading, INK, "Pair a new tablet", LEFT, PAIR_Y, COL2 - 34, 28);
+    let pin = shared.pairing.pin();
+    let pin_text = if pin.len() == 6 { format!("{} {}", &pin[..3], &pin[3..]) } else { pin };
+    line(hdc, f.pin, INK, &pin_text, LEFT, PAIR_Y + 28, COL2 - 34, 72);
+    let (hint, hint_color) = match shared.pairing.pairing_paused() {
+        Some(left) => (format!("Paused for {}s after wrong PINs. New PIN starts again.", left.as_secs().max(1)), RUST),
+        None => ("Type it on the tablet once. USB asks you here.".to_string(), if pin_is_next { INK } else { INK_FADED }),
+    };
+    line(hdc, f.small, hint_color, &hint, LEFT, PAIR_Y + 100, COL2 - 34, 20);
 
-unsafe fn draw_button_box(hdc: HDC, rect: &RECT, fill_color: COLORREF, border_color: COLORREF) {
-    draw_rounded_box(hdc, rect, fill_color, border_color, 8);
-}
+    line(hdc, f.heading, INK, "This PC", COL2 + 6, PAIR_Y, RIGHT, 28);
+    let (tether_addrs, lan_addrs) = cached_network_addresses();
+    let mut fact_y = PAIR_Y + 38;
+    let mut fact = |label: &str, value: &str, color: COLORREF| {
+        line(hdc, f.small, INK_FADED, label, COL2 + 6, fact_y, COL2 + 110, 22);
+        line(hdc, f.body, color, value, COL2 + 114, fact_y, RIGHT, 22);
+        fact_y += 27;
+    };
+    if let Some(a) = tether_addrs.first() {
+        fact("USB tethering", &a.to_string(), INK);
+    }
+    if lan_addrs.is_empty() {
+        if tether_addrs.is_empty() {
+            fact("Network", "Not connected yet", INK_FADED);
+        }
+    } else {
+        let list = lan_addrs.iter().take(2).map(|a| a.to_string()).collect::<Vec<_>>().join(", ");
+        fact("Network", &list, INK);
+    }
+    let paired_text = match paired.len() {
+        0 => "None yet".to_string(),
+        1 => paired[0].clone(),
+        n => format!("{} and {} more", paired[0], n - 1),
+    };
+    fact("Paired", &paired_text, if paired.is_empty() { INK_FADED } else { INK });
+    fact("Port", &shared.tcp_port.load(Ordering::Relaxed).to_string(), INK);
 
-#[allow(clippy::too_many_arguments)]
-unsafe fn draw_card_content(
-    hdc: HDC,
-    rect: &RECT,
-    header: &str,
-    primary: &str,
-    secondary: &str,
-    header_col: COLORREF,
-    primary_col: COLORREF,
-    secondary_col: COLORREF,
-    font_small: HFONT,
-    font_large: HFONT,
-) {
-    let pad_x = 12;
-    let top_y = rect.top + 8;
+    // Stream
+    line(hdc, f.heading, INK, "Stream", LEFT, STREAM_Y, RIGHT, 28);
+    let row = |y: i32, label: &str| line(hdc, f.small, INK_FADED, label, LEFT, y, VALUE_X - 8, 28);
+    row(STREAM_Y + 36, "Tablet screen");
+    line(hdc, f.body, INK, &format!("{disp_w} × {disp_h} at {disp_hz} Hz, placed at {disp_left}, {disp_top}"), VALUE_X, STREAM_Y + 36, RIGHT, 28);
+    row(STREAM_Y + 64, "Video");
+    let mode = if shared.bitrate_is_auto() { "Auto, now " } else { "" };
+    line(hdc, f.body, INK, &format!("{mode}{cur_mbps} Mbps at {cur_fps} fps, GPU encoder"), VALUE_X, STREAM_Y + 64, RIGHT, 28);
+    row(STREAM_Y + 98, "Frame rate");
+    row(STREAM_Y + 134, "Bitrate");
 
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, header_col);
-    let h_rect = RECT { left: rect.left + pad_x, top: top_y, right: rect.right - pad_x, bottom: top_y + 16 };
-    draw_text_helper(hdc, header, &h_rect, DT_LEFT | DT_SINGLELINE);
+    // Pen test: a sheet of graph paper.
+    line(hdc, f.heading, INK, "Pen test", LEFT, PEN_Y, RIGHT, 28);
+    fill_rect(hdc, &TEST_BOX, rgb(232, 222, 202));
+    draw_graph_paper(hdc, &TEST_BOX);
+    let stylus_pos = *TEST_STYLUS_POS.lock().unwrap_or_else(|e| e.into_inner());
+    let test_info = match stylus_pos {
+        Some((x, y, p)) => format!("Pointer at {}, {} with pressure {:.2}", x - TEST_BOX.left, y - TEST_BOX.top, p),
+        None => "Move the mouse or the tablet's pen across this sheet to check input.".to_string(),
+    };
+    line(hdc, f.body, INK, &test_info, TEST_BOX.left + 14, TEST_BOX.top + 6, TEST_BOX.right - 14, 26);
+    line(
+        hdc, f.small, INK_FADED,
+        "To draw on the tablet, move the drawing app's window onto the tablet's screen.",
+        TEST_BOX.left + 14, TEST_BOX.top + 32, TEST_BOX.right - 14, 22,
+    );
+    if let Some((x, y, p)) = stylus_pos {
+        let r = 3 + (p * 6.0) as i32;
+        let brush = CreateSolidBrush(INK);
+        let old_brush = SelectObject(hdc, brush);
+        let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+        let _ = Ellipse(hdc, x - r, y - r, x + r, y + r);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        let _ = DeleteObject(brush);
+    }
 
-    SelectObject(hdc, font_large);
-    SetTextColor(hdc, primary_col);
-    let p_rect = RECT { left: rect.left + pad_x, top: top_y + 18, right: rect.right - pad_x, bottom: top_y + 40 };
-    draw_text_helper(hdc, primary, &p_rect, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+    // Buttons: torn chips. A selected choice is ochre; on the bare board they are newsprint;
+    // ending XDisplay is the one rust chip.
+    for btn in get_buttons(shared) {
+        let on_board = btn.rect.top >= ACTION_Y;
+        let (fill, shadow, ink) = if btn.id == ActionId::EndXDisplay {
+            (RUST, rgb(10, 7, 6), FIBRE)
+        } else if btn.active {
+            (OCHRE, rgb(150, 120, 60), INK)
+        } else if on_board {
+            (NEWSPRINT, rgb(10, 7, 6), INK)
+        } else if pin_is_next && btn.rect.top < STREAM_Y {
+            (NEWSPRINT, rgb(176, 136, 30), INK)
+        } else {
+            (FIBRE, rgb(176, 162, 136), INK)
+        };
+        draw_chip(hdc, &btn.rect, fill, shadow, btn.label);
+        let font = if btn.active || btn.id == ActionId::EndXDisplay { f.body_strong } else { f.body };
+        text(hdc, font, ink, btn.label, btn.rect, DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    }
 
-    SelectObject(hdc, font_small);
-    SetTextColor(hdc, secondary_col);
-    let s_rect = RECT { left: rect.left + pad_x, top: top_y + 42, right: rect.right - pad_x, bottom: rect.bottom - 6 };
-    draw_text_helper(hdc, secondary, &s_rect, DT_LEFT | DT_SINGLELINE);
+    let status_msg = GLOBAL_STATUS_MSG.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(status_msg) = status_msg {
+        line(hdc, f.small, ON_BOARD_MUTED, &status_msg, LEFT, STATUS_Y, RIGHT, 22);
+    }
+
+    SelectObject(hdc, old_font);
+    f.delete();
+    let _ = SetWorldTransform(hdc, &XFORM { eM11: 1.0, eM12: 0.0, eM21: 0.0, eM22: 1.0, eDx: 0.0, eDy: 0.0 });
 }
 
 fn get_buttons(shared: &HostShared) -> Vec<ButtonDef> {
     let cur_fps = shared.target_fps.load(Ordering::Relaxed);
     let manual_mbps = shared.manual_bitrate_kbps.load(Ordering::Relaxed) / 1000;
 
-    let row1_y = 205;
-    let act_y = 310;
-    let btn_h = 28;
+    let chip = |x: i32, y: i32, w: i32| RECT { left: x, top: y, right: x + w, bottom: y + 30 };
+    let fps_y = STREAM_Y + 97;
+    let rate_y = STREAM_Y + 133;
+    let pair_y = PAIR_Y + 126;
+    let mut x = VALUE_X;
+    let mut next = |w: i32| {
+        let left = x;
+        x += w + 8;
+        left
+    };
+    let (f60, f90, f120) = (next(70), next(70), next(70));
+    x = VALUE_X;
+    let mut next = |w: i32| {
+        let left = x;
+        x += w + 8;
+        left
+    };
+    let (b_auto, b15, b25, b35, b50) = (next(70), next(86), next(86), next(86), next(86));
 
     vec![
-        // FPS Chips
-        ButtonDef { id: ActionId::Fps60, rect: RECT { left: 24, top: row1_y, right: 104, bottom: row1_y + btn_h }, label: "60 Hz", active: cur_fps == 60 },
-        ButtonDef { id: ActionId::Fps90, rect: RECT { left: 114, top: row1_y, right: 194, bottom: row1_y + btn_h }, label: "90 Hz", active: cur_fps == 90 },
-        ButtonDef { id: ActionId::Fps120, rect: RECT { left: 204, top: row1_y, right: 284, bottom: row1_y + btn_h }, label: "120 Hz", active: cur_fps == 120 },
-
-        // Bitrate Chips
-        ButtonDef { id: ActionId::BitrateAuto, rect: RECT { left: 320, top: row1_y, right: 390, bottom: row1_y + btn_h }, label: "Auto", active: manual_mbps == 0 },
-        ButtonDef { id: ActionId::Bitrate15, rect: RECT { left: 398, top: row1_y, right: 468, bottom: row1_y + btn_h }, label: "15 Mbps", active: manual_mbps == 15 },
-        ButtonDef { id: ActionId::Bitrate25, rect: RECT { left: 476, top: row1_y, right: 546, bottom: row1_y + btn_h }, label: "25 Mbps", active: manual_mbps == 25 },
-        ButtonDef { id: ActionId::Bitrate35, rect: RECT { left: 554, top: row1_y, right: 624, bottom: row1_y + btn_h }, label: "35 Mbps", active: manual_mbps == 35 },
-        ButtonDef { id: ActionId::Bitrate50, rect: RECT { left: 632, top: row1_y, right: 710, bottom: row1_y + btn_h }, label: "50 Mbps", active: manual_mbps == 50 },
-
-        // Quick Actions
-        ButtonDef { id: ActionId::RunAdbReverse, rect: RECT { left: 24, top: act_y, right: 184, bottom: act_y + 36 }, label: "⚡ Run ADB Reverse", active: false },
-        ButtonDef { id: ActionId::OpenDisplaySettings, rect: RECT { left: 196, top: act_y, right: 366, bottom: act_y + 36 }, label: "🖥️ Windows Displays", active: false },
-        ButtonDef { id: ActionId::RequestKeyframe, rect: RECT { left: 378, top: act_y, right: 538, bottom: act_y + 36 }, label: "🔄 Force Keyframe", active: false },
-        ButtonDef { id: ActionId::MinimizeToTray, rect: RECT { left: 550, top: act_y, right: 710, bottom: act_y + 36 }, label: "📥 Minimize to Tray", active: false },
-
-        // Pairing
-        ButtonDef { id: ActionId::NewPin, rect: RECT { left: 560, top: PAIRING_CARD.top + 10, right: 708, bottom: PAIRING_CARD.top + 38 }, label: "🔑 New PIN", active: false },
-        ButtonDef { id: ActionId::ForgetTablets, rect: RECT { left: 560, top: PAIRING_CARD.top + 44, right: 708, bottom: PAIRING_CARD.top + 72 }, label: "🗑 Forget tablets", active: false },
+        ButtonDef { id: ActionId::Fps60, rect: chip(f60, fps_y, 70), label: "60 Hz", active: cur_fps == 60 },
+        ButtonDef { id: ActionId::Fps90, rect: chip(f90, fps_y, 70), label: "90 Hz", active: cur_fps == 90 },
+        ButtonDef { id: ActionId::Fps120, rect: chip(f120, fps_y, 70), label: "120 Hz", active: cur_fps == 120 },
+        ButtonDef { id: ActionId::BitrateAuto, rect: chip(b_auto, rate_y, 70), label: "Auto", active: manual_mbps == 0 },
+        ButtonDef { id: ActionId::Bitrate15, rect: chip(b15, rate_y, 86), label: "15 Mbps", active: manual_mbps == 15 },
+        ButtonDef { id: ActionId::Bitrate25, rect: chip(b25, rate_y, 86), label: "25 Mbps", active: manual_mbps == 25 },
+        ButtonDef { id: ActionId::Bitrate35, rect: chip(b35, rate_y, 86), label: "35 Mbps", active: manual_mbps == 35 },
+        ButtonDef { id: ActionId::Bitrate50, rect: chip(b50, rate_y, 86), label: "50 Mbps", active: manual_mbps == 50 },
+        ButtonDef { id: ActionId::NewPin, rect: chip(LEFT, pair_y, 96), label: "New PIN", active: false },
+        ButtonDef { id: ActionId::ForgetTablets, rect: chip(LEFT + 104, pair_y, 132), label: "Forget tablets", active: false },
+        ButtonDef { id: ActionId::OpenDisplaySettings, rect: chip(LEFT, ACTION_Y, 136), label: "Display settings", active: false },
+        ButtonDef { id: ActionId::RequestKeyframe, rect: chip(LEFT + 144, ACTION_Y, 124), label: "Resend picture", active: false },
+        ButtonDef { id: ActionId::RunAdbReverse, rect: chip(LEFT + 276, ACTION_Y, 132), label: "Run adb reverse", active: false },
+        ButtonDef { id: ActionId::MinimizeToTray, rect: chip(RIGHT - 264, ACTION_Y, 112), label: "Hide to tray", active: false },
+        ButtonDef { id: ActionId::EndXDisplay, rect: chip(RIGHT - 140, ACTION_Y, 140), label: "End XDisplay", active: false },
     ]
 }
 
@@ -989,9 +1160,9 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                     let port = shared.tcp_port.load(Ordering::Relaxed);
                     let ok = run_adb_reverse(port);
                     set_status(if ok {
-                        format!("ADB port forwarding verified: reverse tcp:59100 tcp:{port} OK")
+                        format!("adb reverse is set up for port {port}.")
                     } else {
-                        "ADB reverse failed. Verify tablet USB debugging is connected.".to_string()
+                        "adb reverse didn't work. Check that the tablet is plugged in with USB debugging on.".to_string()
                     });
                 }
                 ActionId::OpenDisplaySettings => {
@@ -1005,23 +1176,23 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                         PCWSTR::null(),
                         windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
                     );
-                    set_status("Opened Windows Display Settings");
+                    set_status("Opened Windows display settings.");
                 }
                 ActionId::RequestKeyframe => {
                     shared.request_idr.store(true, Ordering::SeqCst);
-                    set_status("Forced IDR keyframe resync");
+                    set_status("Sent a fresh picture to the tablet.");
                 }
                 ActionId::MinimizeToTray => {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
                 ActionId::NewPin => {
                     shared.pairing.rotate_pin();
-                    set_status("Generated a new pairing PIN");
+                    set_status("Made a new PIN. Tablets you already paired keep working.");
                 }
                 ActionId::ForgetTablets => {
                     let count = shared.pairing.device_count();
                     if count == 0 {
-                        set_status("No paired tablets to forget");
+                        set_status("No paired tablets to forget.");
                     } else {
                         let text = to_wide_null(&format!(
                             "Forget {count} paired tablet(s)? They will need the PIN again over Wi-Fi, or your approval again over USB."
@@ -1030,12 +1201,14 @@ unsafe fn handle_click(hwnd: HWND, x: i32, y: i32) {
                         let answer = MessageBoxW(hwnd, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()), MB_YESNO | MB_ICONQUESTION);
                         if answer == IDYES {
                             shared.pairing.forget_all();
-                            set_status("Forgot all paired tablets");
+                            set_status("Forgot all paired tablets.");
                         }
                     }
                 }
-                ActionId::ExitApp => {
-                    exit_app_cleanly(hwnd);
+                ActionId::EndXDisplay => {
+                    if confirm_end(hwnd) {
+                        end_xdisplay(hwnd);
+                    }
                 }
             }
             let _ = InvalidateRect(hwnd, None, false);

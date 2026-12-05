@@ -17,7 +17,7 @@
 
 #define MyAppName "XDisplay"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.1.0"
+  #define MyAppVersion "1.3.0"
 #endif
 #define MyAppPublisher "XDisplay contributors"
 #define MyAppURL "https://github.com/24f2006988/xdisplay-app"

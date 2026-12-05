@@ -86,20 +86,30 @@ object NetworkUtils {
         }
     }
 
-    private fun isUsbTetherName(name: String): Boolean =
+    internal fun isUsbTetherName(name: String): Boolean =
         name.startsWith("rndis") || name.startsWith("ncm") || name.startsWith("usb")
 
-    private fun isCellularOrTunnel(name: String): Boolean =
+    internal fun isCellularOrTunnel(name: String): Boolean =
         name.startsWith("rmnet") ||
+            name.startsWith("r_rmnet") ||
             name.startsWith("ccmni") ||
+            name.startsWith("seth_lte") ||
             name.startsWith("pdp") ||
             name.startsWith("wwan") ||
+            name.startsWith("epdg") ||
+            name.startsWith("iwlan") ||
             name.startsWith("clat") ||
             name.startsWith("v4-") ||
             name.startsWith("tun") ||
+            name.startsWith("wg") ||
+            name.startsWith("ppp") ||
+            name.startsWith("ipsec") ||
+            name.startsWith("tailscale") ||
+            name.startsWith("p2p") ||
+            name.startsWith("bt-pan") ||
             name.startsWith("dummy")
 
-    private fun computeBroadcast(bytes: ByteArray, prefixLen: Int): String {
+    internal fun computeBroadcast(bytes: ByteArray, prefixLen: Int): String {
         val ip = ((bytes[0].toInt() and 0xFF) shl 24) or
             ((bytes[1].toInt() and 0xFF) shl 16) or
             ((bytes[2].toInt() and 0xFF) shl 8) or

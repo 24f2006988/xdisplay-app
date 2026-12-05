@@ -218,6 +218,33 @@ pub fn display_hz_for(panel_hz: u32) -> u32 {
     panel_hz.clamp(MIN_HZ, MAX_HZ)
 }
 
+/// Picks the best refresh rate actually offered by the virtual display driver for a requested
+/// `requested_hz`. Handles fractional panel rates (e.g. `119`, `89`, `143` Hz) by matching
+/// within `±2 Hz` instead of failing `ChangeDisplaySettingsExW` and dropping to 60 Hz.
+pub fn pick_driver_hz(available_hz: &[u32], requested_hz: u32) -> u32 {
+    let target = display_hz_for(requested_hz);
+    if available_hz.is_empty() {
+        return target;
+    }
+    if available_hz.contains(&target) {
+        return target;
+    }
+    if let Some(&near) = available_hz
+        .iter()
+        .filter(|&&hz| hz.abs_diff(target) <= 2)
+        .min_by_key(|&&hz| (hz.abs_diff(target), std::cmp::Reverse(hz)))
+    {
+        return near;
+    }
+    available_hz
+        .iter()
+        .copied()
+        .filter(|&hz| hz <= target)
+        .max()
+        .or_else(|| available_hz.iter().copied().min())
+        .unwrap_or(target)
+}
+
 /// Attaches the virtual monitor for a connecting tablet whose panel runs up to `panel_hz`, and
 /// waits until Windows lists it. The monitor is sized to the panel's own resolution
 /// (`panel_w`x`panel_h`) when the driver offers it, so the stream maps 1:1 onto the panel's
@@ -587,7 +614,7 @@ fn driver_sizes(device: &[u16]) -> Vec<(u32, u32)> {
 /// (1:1 pixels, nothing to scale); else the largest size of the same shape that still fits the
 /// panel; else the size whose shape is closest to the panel's (preferring sizes that fit), so a
 /// device the driver has no exact mode for is stretched as little as possible.
-fn pick_panel_size(sizes: &[(u32, u32)], panel_w: u32, panel_h: u32) -> Option<(u32, u32)> {
+pub fn pick_panel_size(sizes: &[(u32, u32)], panel_w: u32, panel_h: u32) -> Option<(u32, u32)> {
     let (pw, ph) = (panel_w.max(panel_h), panel_w.min(panel_h));
     if pw == 0 || ph == 0 {
         return None;
@@ -613,15 +640,31 @@ fn pick_panel_size(sizes: &[(u32, u32)], panel_w: u32, panel_h: u32) -> Option<(
     pool.into_iter().min_by_key(|s| ((shape_error(s) * 100.0).round() as u32, std::cmp::Reverse(s.0 * s.1)))
 }
 
-/// `mode` resized to suit the tablet panel, keeping its position and refresh rate.
+/// All refresh rates the driver offers for a specific `(width, height)`.
+fn driver_rates_for_size(device: &[u16], width: u32, height: u32) -> Vec<u32> {
+    let mut rates = Vec::new();
+    for i in 0..1024 {
+        let Some(m) = read_mode(device, ENUM_DISPLAY_SETTINGS_MODE(i)) else { break };
+        if m.width == width && m.height == height && m.hz > 1 && !rates.contains(&m.hz) {
+            rates.push(m.hz);
+        }
+    }
+    rates
+}
+
+/// `mode` resized to suit the tablet panel, keeping its position and picking the closest
+/// supported driver refresh rate.
 fn sized_for_panel(device: &[u16], mode: Mode, panel_w: u32, panel_h: u32) -> Mode {
-    match pick_panel_size(&driver_sizes(device), panel_w, panel_h) {
+    let sized = match pick_panel_size(&driver_sizes(device), panel_w, panel_h) {
         Some((width, height)) => Mode { width, height, ..mode },
         None => {
             warn!("Virtual display driver offers no mode matching the {panel_w}x{panel_h} tablet panel; keeping {}x{}", mode.width, mode.height);
             mode
         }
-    }
+    };
+    let rates = driver_rates_for_size(device, sized.width, sized.height);
+    let hz = pick_driver_hz(&rates, sized.hz);
+    Mode { hz, ..sized }
 }
 
 /// Modes below this are Windows' fallbacks (e.g. 800x600 after a mode-less attach), never a
@@ -667,6 +710,18 @@ mod tests {
         assert_eq!(display_hz_for(165), MAX_HZ);
         assert_eq!(display_hz_for(30), MIN_HZ);
         assert_eq!(display_hz_for(0), MIN_HZ);
+    }
+
+    #[test]
+    fn picks_closest_driver_rate_including_fractional_panels() {
+        let rates = [60, 90, 120, 144];
+        assert_eq!(pick_driver_hz(&rates, 119), 120);
+        assert_eq!(pick_driver_hz(&rates, 89), 90);
+        assert_eq!(pick_driver_hz(&rates, 143), 144);
+        assert_eq!(pick_driver_hz(&rates, 59), 60);
+        assert_eq!(pick_driver_hz(&rates, 165), 144);
+        assert_eq!(pick_driver_hz(&[60, 75, 120], 100), 75);
+        assert_eq!(pick_driver_hz(&[], 120), 120);
     }
 
     #[test]

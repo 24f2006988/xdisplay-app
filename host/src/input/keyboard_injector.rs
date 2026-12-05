@@ -20,6 +20,9 @@ impl KeyboardInjector {
 
     /// Lifts any keys or modifiers that are currently held down (e.g. on client disconnect).
     pub fn release_all(&self) {
+        if super::injection_disabled() {
+            return;
+        }
         #[cfg(windows)]
         {
             crate::shared::attach_to_default_desktop();
@@ -107,6 +110,9 @@ impl KeyboardInjector {
     }
 
     pub fn inject(&self, event: &KeyEvent) {
+        if super::injection_disabled() {
+            return;
+        }
         // Sanitize virtual key code: must be a valid non-zero virtual key code,
         // and reject Windows keys (0x5B, 0x5C) to prevent rogue desktop hijacking.
         if event.vk_code == 0 || event.vk_code > 254 || event.vk_code == 0x5B || event.vk_code == 0x5C {

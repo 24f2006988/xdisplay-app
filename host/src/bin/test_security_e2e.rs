@@ -202,6 +202,8 @@ async fn paired_session(addr: SocketAddr, store: &PairingStore, client_id: [u8; 
 #[tokio::main]
 async fn main() -> Result<()> {
     std::env::set_var("XDISPLAY_NO_DISPLAY_CHANGES", "1");
+    // Never click, draw or type on the user's desktop.
+    std::env::set_var("XDISPLAY_NO_INPUT_INJECTION", "1");
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "error".into()))
         .init();

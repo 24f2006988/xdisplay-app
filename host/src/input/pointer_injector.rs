@@ -247,6 +247,9 @@ impl PointerInjector {
     /// Injects a batch from the tablet. Consecutive finger events sharing a timestamp are one
     /// digitizer frame and are injected together so multi-touch gestures stay coherent.
     pub fn process_batch(&mut self, events: &[PointerEvent]) {
+        if super::injection_disabled() {
+            return;
+        }
         #[cfg(windows)]
         crate::shared::attach_to_default_desktop();
         let mut i = 0;
@@ -289,6 +292,9 @@ impl PointerInjector {
     /// Lifts every pen, touch and mouse contact still held. Called when the tablet disconnects
     /// so a stroke cut off mid-air is not left pressed on the Windows side.
     pub fn release_all(&mut self) {
+        if super::injection_disabled() {
+            return;
+        }
         if let Some(mut pen) = self.pen_contact.take() {
             pen.action = actions::CANCEL;
             let _ = self.process_event(&pen);
@@ -332,6 +338,9 @@ impl PointerInjector {
     }
 
     pub fn process_event(&mut self, event: &PointerEvent) -> Result<()> {
+        if super::injection_disabled() {
+            return Ok(());
+        }
         if event.tool_type == tool_types::STYLUS || event.tool_type == tool_types::ERASER {
             self.pen_contact = match event.action {
                 actions::DOWN | actions::MOVE => Some(*event),

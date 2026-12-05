@@ -17,6 +17,7 @@ mod log_writer;
 mod shared;
 mod stats;
 mod transport;
+mod collage;
 #[cfg(windows)]
 mod gui;
 #[cfg(windows)]

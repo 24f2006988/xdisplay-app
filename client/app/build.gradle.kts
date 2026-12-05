@@ -16,14 +16,15 @@ val keystoreProps = Properties().apply {
 
 android {
     namespace = "com.xdisplay"
-    compileSdk = 34
+    // Google Play requires new apps and updates to target Android 16 (API 36).
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.xdisplay"
         minSdk = 26 // Android 8.0 Oreo+ for MediaCodec low latency and modern NDK
-        targetSdk = 34
-        versionCode = 4
-        versionName = "1.1.0"
+        targetSdk = 36
+        versionCode = 6
+        versionName = "1.3.0"
 
         ndk {
             // 64-bit and 32-bit ARM phones/tablets, plus x86_64 (Chromebooks, emulators).
@@ -69,8 +70,13 @@ android {
             jniLibs.srcDirs("src/main/jniLibs")
         }
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
+    testImplementation("junit:junit:4.13.2")
 }
