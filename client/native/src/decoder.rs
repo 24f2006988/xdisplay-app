@@ -28,10 +28,44 @@ use {
 const BUFFER_FLAG_KEY_FRAME: u32 = 1;
 const BUFFER_FLAG_CODEC_CONFIG: u32 = 2;
 
-/// Frame rate hint that makes the hardware decoder run at its full clock.
-const OPERATING_RATE_FPS: i32 = 144;
+/// Minimum and maximum operating rate hints passed to MediaCodec.
+const MIN_OPERATING_RATE_FPS: u32 = 30;
+const MAX_OPERATING_RATE_FPS: u32 = 144;
+const MIN_INPUT_BUFFER_BYTES: i32 = 512 * 1024;
+const MAX_INPUT_BUFFER_BYTES: i32 = 4 * 1024 * 1024;
 const STATS_INTERVAL: Duration = Duration::from_secs(5);
 const QUEUE_LOG_SIZE: usize = 64;
+
+/// Configuration tiers tried in order so vendor-specific low-latency MediaCodec keys work
+/// when supported, while older/Exynos/MediaTek/Unisoc/emulator decoders still initialize cleanly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecoderConfigTier {
+    /// Full standard + vendor low-latency hints, operating-rate, and scaled max-input-size.
+    FullLowLatency,
+    /// Standard Android 11+ low-latency + realtime priority without vendor keys or operating-rate.
+    StandardLowLatency,
+    /// Bare mime + width + height for universal Android 8-16 & emulator compatibility.
+    MinimalUniversal,
+}
+
+pub const DECODER_CONFIG_TIERS: [DecoderConfigTier; 3] = [
+    DecoderConfigTier::FullLowLatency,
+    DecoderConfigTier::StandardLowLatency,
+    DecoderConfigTier::MinimalUniversal,
+];
+
+/// Clamps the MediaCodec operating-rate hint to `[30, 144]`.
+pub fn clamp_operating_rate(target_fps: u32) -> i32 {
+    target_fps.clamp(MIN_OPERATING_RATE_FPS, MAX_OPERATING_RATE_FPS) as i32
+}
+
+/// Scales `max-input-size` to frame dimensions, bounded to `[512 KiB, 4 MiB]` so low-RAM
+/// 32-bit `armeabi-v7a` tablets do not fail allocation with an oversized 4 MiB buffer hint.
+pub fn max_input_size_for(width: u32, height: u32) -> i32 {
+    let pixels = (width.max(1) as u64).saturating_mul(height.max(1) as u64);
+    let scaled = (pixels / 2).clamp(MIN_INPUT_BUFFER_BYTES as u64, MAX_INPUT_BUFFER_BYTES as u64);
+    scaled as i32
+}
 
 /// Remembers when each frame (by pts) was queued, so the render thread can measure
 /// queue-to-output decode latency.
@@ -97,10 +131,11 @@ impl Pacer {
 
     /// Monotonic time (ns) at which the frame captured at `pts_us` should be shown.
     fn present_at(&mut self, pts_us: i64, now_ns: i64) -> i64 {
-        let observed = now_ns - pts_us * 1000;
+        let pts_ns = pts_us.saturating_mul(1000);
+        let observed = now_ns.saturating_sub(pts_ns);
         if self.base_ns == i64::MAX {
             self.window_start_ns = now_ns;
-        } else if now_ns - self.window_start_ns >= PACER_WINDOW_NS {
+        } else if now_ns.saturating_sub(self.window_start_ns) >= PACER_WINDOW_NS {
             if self.window_min_ns != i64::MAX {
                 self.base_ns = self.window_min_ns;
             }
@@ -110,11 +145,13 @@ impl Pacer {
         self.window_min_ns = self.window_min_ns.min(observed);
         self.base_ns = self.base_ns.min(observed);
 
-        let excess = (observed - self.base_ns) as f64;
+        let excess = observed.saturating_sub(self.base_ns) as f64;
         self.jitter_ns += (excess.min(PACER_MAX_DELAY_NS as f64 * 2.0) - self.jitter_ns) * 0.1;
 
-        let target = pts_us * 1000 + self.base_ns + self.delay_ns();
-        target.clamp(now_ns, now_ns + PACER_MAX_AHEAD_NS)
+        let target = pts_ns
+            .saturating_add(self.base_ns)
+            .saturating_add(self.delay_ns());
+        target.clamp(now_ns, now_ns.saturating_add(PACER_MAX_AHEAD_NS))
     }
 }
 
@@ -223,6 +260,8 @@ pub struct MediaCodecDecoder {
     /// Asks the render thread to forget its pacing history (see `restart_pacing`).
     #[allow(dead_code)]
     pacer_reset: Arc<AtomicBool>,
+    /// Set if MediaCodec enters a fatal error state so the receiver rebuilds it instead of spinning.
+    unhealthy: Arc<AtomicBool>,
     /// True until an IDR has been queued. P-frames fed before that decode against
     /// empty reference buffers and smear blocky garbage over the screen, so they are dropped.
     awaiting_keyframe: bool,
@@ -230,8 +269,50 @@ pub struct MediaCodecDecoder {
 
 unsafe impl Send for MediaCodecDecoder {}
 
+#[cfg(target_os = "android")]
+unsafe fn build_format_for_tier(
+    tier: DecoderConfigTier,
+    c_mime: &CString,
+    width: u32,
+    height: u32,
+    target_fps: u32,
+) -> Result<*mut ndk_sys::AMediaFormat> {
+    let format = AMediaFormat_new();
+    if format.is_null() {
+        return Err(anyhow!("AMediaFormat_new returned null"));
+    }
+    let key_mime = CString::new("mime")?;
+    let key_width = CString::new("width")?;
+    let key_height = CString::new("height")?;
+    AMediaFormat_setString(format, key_mime.as_ptr(), c_mime.as_ptr());
+    AMediaFormat_setInt32(format, key_width.as_ptr(), width as i32);
+    AMediaFormat_setInt32(format, key_height.as_ptr(), height as i32);
+
+    if matches!(tier, DecoderConfigTier::FullLowLatency | DecoderConfigTier::StandardLowLatency) {
+        let key_low_latency = CString::new("low-latency")?;
+        let key_priority = CString::new("priority")?;
+        AMediaFormat_setInt32(format, key_low_latency.as_ptr(), 1);
+        AMediaFormat_setInt32(format, key_priority.as_ptr(), 0);
+    }
+
+    if tier == DecoderConfigTier::FullLowLatency {
+        let key_qti_low_latency = CString::new("vendor.qti-ext-dec-low-latency.enable")?;
+        let key_rtc_low_latency = CString::new("vendor.rtc-ext-dec-low-latency.enable")?;
+        let key_vendor_low_latency = CString::new("vendor.low-latency.enable")?;
+        let key_max_input = CString::new("max-input-size")?;
+        let key_operating_rate = CString::new("operating-rate")?;
+        AMediaFormat_setInt32(format, key_qti_low_latency.as_ptr(), 1);
+        AMediaFormat_setInt32(format, key_rtc_low_latency.as_ptr(), 1);
+        AMediaFormat_setInt32(format, key_vendor_low_latency.as_ptr(), 1);
+        AMediaFormat_setInt32(format, key_operating_rate.as_ptr(), clamp_operating_rate(target_fps));
+        AMediaFormat_setInt32(format, key_max_input.as_ptr(), max_input_size_for(width, height));
+    }
+
+    Ok(format)
+}
+
 impl MediaCodecDecoder {
-    /// Initialize the AMediaCodec hardware decoder for H.264 video.
+    /// Initialize the AMediaCodec hardware decoder for H.264/HEVC video.
     /// `surface_window` is the raw `ANativeWindow` extracted from Android's `SurfaceView`.
     ///
     /// # Safety
@@ -241,9 +322,13 @@ impl MediaCodecDecoder {
         mime_type: &str,
         width: u32,
         height: u32,
+        target_fps: u32,
         surface_window: *mut ANativeWindow,
     ) -> Result<Self> {
-        info!("Initializing Android AMediaCodec for {} ({}x{})", mime_type, width, height);
+        info!(
+            "Initializing Android AMediaCodec for {} ({}x{} @ {}Hz)",
+            mime_type, width, height, target_fps
+        );
 
         let codec_type = if mime_type.contains("hevc") || mime_type.contains("265") {
             VideoCodec::Hevc
@@ -252,65 +337,58 @@ impl MediaCodecDecoder {
         };
 
         let c_mime = CString::new(mime_type)?;
-        let codec = AMediaCodec_createDecoderByType(c_mime.as_ptr());
-        if codec.is_null() {
-            return Err(anyhow!("Failed to create AMediaCodec for {}", mime_type));
+        let mut started_codec: Option<(*mut AMediaCodec, DecoderConfigTier)> = None;
+        let mut last_err = anyhow!("No decoder configuration tier succeeded for {}", mime_type);
+
+        for tier in DECODER_CONFIG_TIERS {
+            let codec = AMediaCodec_createDecoderByType(c_mime.as_ptr());
+            if codec.is_null() {
+                last_err = anyhow!("Failed to create AMediaCodec for {}", mime_type);
+                break;
+            }
+            let format = match build_format_for_tier(tier, &c_mime, width, height, target_fps) {
+                Ok(fmt) => fmt,
+                Err(e) => {
+                    AMediaCodec_delete(codec);
+                    last_err = e;
+                    break;
+                }
+            };
+
+            let status = AMediaCodec_configure(
+                codec,
+                format,
+                surface_window,
+                std::ptr::null_mut(),
+                0,
+            );
+            AMediaFormat_delete(format);
+
+            if status != ndk_sys::media_status_t(0) {
+                warn!("AMediaCodec_configure ({:?}) failed for {}: {:?}", tier, mime_type, status);
+                AMediaCodec_delete(codec);
+                last_err = anyhow!("AMediaCodec_configure ({:?}) failed: {:?}", tier, status);
+                continue;
+            }
+
+            let start_status = AMediaCodec_start(codec);
+            if start_status != ndk_sys::media_status_t(0) {
+                warn!("AMediaCodec_start ({:?}) failed for {}: {:?}", tier, mime_type, start_status);
+                AMediaCodec_delete(codec);
+                last_err = anyhow!("AMediaCodec_start ({:?}) failed: {:?}", tier, start_status);
+                continue;
+            }
+
+            started_codec = Some((codec, tier));
+            break;
         }
 
-        let format = AMediaFormat_new();
-        if format.is_null() {
-            AMediaCodec_delete(codec);
-            return Err(anyhow!("AMediaFormat_new returned null"));
-        }
-        let key_mime = CString::new("mime")?;
-        let key_width = CString::new("width")?;
-        let key_height = CString::new("height")?;
-        let key_low_latency = CString::new("low-latency")?;
-        let key_qti_low_latency = CString::new("vendor.qti-ext-dec-low-latency.enable")?;
-        let key_rtc_low_latency = CString::new("vendor.rtc-ext-dec-low-latency.enable")?;
-        let key_vendor_low_latency = CString::new("vendor.low-latency.enable")?;
-        let key_priority = CString::new("priority")?;
-        let key_max_input = CString::new("max-input-size")?;
-        let key_operating_rate = CString::new("operating-rate")?;
+        let (codec, active_tier) = match started_codec {
+            Some(c) => c,
+            None => return Err(last_err),
+        };
 
-        AMediaFormat_setString(format, key_mime.as_ptr(), c_mime.as_ptr());
-        AMediaFormat_setInt32(format, key_width.as_ptr(), width as i32);
-        AMediaFormat_setInt32(format, key_height.as_ptr(), height as i32);
-        // Low-latency decoding hints (Android 11+ standard, Qualcomm Snapdragon, MediaTek/vendor)
-        AMediaFormat_setInt32(format, key_low_latency.as_ptr(), 1);
-        AMediaFormat_setInt32(format, key_qti_low_latency.as_ptr(), 1);
-        AMediaFormat_setInt32(format, key_rtc_low_latency.as_ptr(), 1);
-        AMediaFormat_setInt32(format, key_vendor_low_latency.as_ptr(), 1);
-        // Realtime priority
-        AMediaFormat_setInt32(format, key_priority.as_ptr(), 0);
-        // Without an operating rate the SoC decoder idles at a low clock (tuned for 30 fps video)
-        // and decode time swings between frames; this keeps it at the stream's pace.
-        AMediaFormat_setInt32(format, key_operating_rate.as_ptr(), OPERATING_RATE_FPS);
-        // IDR frames at 35 Mbps can exceed the codec's default input buffer size
-        AMediaFormat_setInt32(format, key_max_input.as_ptr(), 4 * 1024 * 1024);
-
-        let status = AMediaCodec_configure(
-            codec,
-            format,
-            surface_window,
-            std::ptr::null_mut(),
-            0,
-        );
-
-        AMediaFormat_delete(format);
-
-        if status != ndk_sys::media_status_t(0) {
-            AMediaCodec_delete(codec);
-            return Err(anyhow!("AMediaCodec_configure failed with code: {:?}", status));
-        }
-
-        let start_status = AMediaCodec_start(codec);
-        if start_status != ndk_sys::media_status_t(0) {
-            AMediaCodec_delete(codec);
-            return Err(anyhow!("AMediaCodec_start failed with code: {:?}", start_status));
-        }
-
-        info!("AMediaCodec started successfully with zero-copy Surface output");
+        info!("AMediaCodec started successfully ({:?}) with zero-copy Surface output", active_tier);
 
         let is_running = Arc::new(AtomicBool::new(true));
         let runner = is_running.clone();
@@ -319,6 +397,8 @@ impl MediaCodecDecoder {
         let render_log = queue_log.clone();
         let pacer_reset = Arc::new(AtomicBool::new(false));
         let render_pacer_reset = pacer_reset.clone();
+        let unhealthy = Arc::new(AtomicBool::new(false));
+        let render_unhealthy = unhealthy.clone();
 
         // Dedicated output render thread. Each decoded frame is handed to the display with the
         // time it should appear (see `Pacer`); the compositor shows the newest due frame at each
@@ -332,11 +412,13 @@ impl MediaCodecDecoder {
                 let mut pacer = Pacer::new();
                 let mut stats = RenderStats::default();
                 let mut window_start = Instant::now();
+                let mut fatal_errors = 0u32;
 
                 while runner.load(Ordering::Relaxed) {
                     let out_idx = unsafe { AMediaCodec_dequeueOutputBuffer(codec, &mut info, 10_000) };
 
                     if out_idx >= 0 {
+                        fatal_errors = 0;
                         if render_pacer_reset.swap(false, Ordering::Relaxed) {
                             pacer = Pacer::new();
                         }
@@ -354,7 +436,18 @@ impl MediaCodecDecoder {
                         unsafe { AMediaCodec_releaseOutputBufferAtTime(codec, out_idx as usize, at) };
                         stats.rendered += 1;
                     } else if out_idx == -2 || out_idx == -3 {
+                        fatal_errors = 0;
                         log::info!("AMediaCodec format or buffers updated (code: {})", out_idx);
+                    } else if out_idx == -1 {
+                        fatal_errors = 0;
+                    } else {
+                        fatal_errors += 1;
+                        log::warn!("AMediaCodec_dequeueOutputBuffer fatal error code: {} (count {})", out_idx, fatal_errors);
+                        if fatal_errors >= 3 {
+                            render_unhealthy.store(true, Ordering::Release);
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(2));
                     }
 
                     if window_start.elapsed() >= STATS_INTERVAL {
@@ -374,6 +467,7 @@ impl MediaCodecDecoder {
             render_thread,
             queue_log,
             pacer_reset,
+            unhealthy,
             awaiting_keyframe: true,
         })
     }
@@ -388,8 +482,13 @@ impl MediaCodecDecoder {
             render_thread: None,
             queue_log: Arc::new(Mutex::new(QueueLog::default())),
             pacer_reset: Arc::new(AtomicBool::new(false)),
+            unhealthy: Arc::new(AtomicBool::new(false)),
             awaiting_keyframe: true,
         }
+    }
+
+    pub fn is_unhealthy(&self) -> bool {
+        self.unhealthy.load(Ordering::Acquire)
     }
 
     /// Called for every new session. The decoder outlives connections, but the pacer's delay
@@ -426,7 +525,7 @@ impl MediaCodecDecoder {
             let input_buf = AMediaCodec_getInputBuffer(self.codec, index as usize, &mut buf_size);
             if !input_buf.is_null() && buf_size >= chunk.len() {
                 std::ptr::copy_nonoverlapping(chunk.as_ptr(), input_buf, chunk.len());
-                AMediaCodec_queueInputBuffer(
+                let q_status = AMediaCodec_queueInputBuffer(
                     self.codec,
                     index as usize,
                     0,
@@ -434,11 +533,16 @@ impl MediaCodecDecoder {
                     pts_us,
                     flags,
                 );
+                if q_status != ndk_sys::media_status_t(0) {
+                    log::warn!("AMediaCodec_queueInputBuffer failed: {:?}", q_status);
+                    self.unhealthy.store(true, Ordering::Release);
+                    return false;
+                }
                 return true;
             }
             log::warn!("Input buffer error: input_buf={:?}, buf_size={}, chunk_len={}", input_buf, buf_size, chunk.len());
             // Return buffer to pool with size 0 to prevent leaking the input buffer slot
-            AMediaCodec_queueInputBuffer(self.codec, index as usize, 0, 0, 0, 0);
+            let _ = AMediaCodec_queueInputBuffer(self.codec, index as usize, 0, 0, 0, 0);
         } else {
             log::warn!("Could not dequeue input buffer (codec saturated)");
         }
@@ -453,6 +557,9 @@ impl MediaCodecDecoder {
     /// The decoder's codec and output surface must still be alive (not yet released).
     #[cfg(target_os = "android")]
     pub unsafe fn decode_packet(&mut self, data: &[u8], pts_us: u64, is_config: bool) -> Result<bool> {
+        if self.is_unhealthy() {
+            return Err(anyhow!("decoder entered unhealthy state; rebuild required"));
+        }
         if data.len() < 5 {
             return Ok(true);
         }
@@ -574,5 +681,36 @@ mod tests {
             pacer.present_at(i * 8_000, 1_000 * MS + i * 8 * MS + jitter);
         }
         assert_eq!(pacer.delay_ns(), PACER_MAX_DELAY_NS);
+    }
+
+    #[test]
+    fn decoder_config_tiers_and_sizing_are_ordered_and_bounded() {
+        assert_eq!(
+            DECODER_CONFIG_TIERS,
+            [
+                DecoderConfigTier::FullLowLatency,
+                DecoderConfigTier::StandardLowLatency,
+                DecoderConfigTier::MinimalUniversal,
+            ]
+        );
+        assert_eq!(clamp_operating_rate(0), 30);
+        assert_eq!(clamp_operating_rate(60), 60);
+        assert_eq!(clamp_operating_rate(120), 120);
+        assert_eq!(clamp_operating_rate(240), 144);
+
+        assert_eq!(max_input_size_for(800, 600), MIN_INPUT_BUFFER_BYTES);
+        assert_eq!(max_input_size_for(1920, 1200), 1_152_000);
+        assert_eq!(max_input_size_for(3840, 2160), 4_147_200);
+        assert_eq!(max_input_size_for(4096, 4096), MAX_INPUT_BUFFER_BYTES);
+    }
+
+    #[test]
+    fn pacer_handles_extreme_pts_and_clock_jumps_without_overflow() {
+        let mut pacer = Pacer::new();
+        let now = 5_000 * MS;
+        let at_max = pacer.present_at(i64::MAX / 2, now);
+        assert!(at_max >= now && at_max <= now + PACER_MAX_AHEAD_NS);
+        let at_neg = pacer.present_at(-1_000_000, now);
+        assert!(at_neg >= now && at_neg <= now + PACER_MAX_AHEAD_NS);
     }
 }

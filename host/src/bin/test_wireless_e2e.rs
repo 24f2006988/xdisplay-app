@@ -131,6 +131,11 @@ fn pass(msg: &str) {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // Never attach the real virtual monitor: it would change the user's desktop, report the real
+    // monitor size instead of the simulated one, and spawn a display guard that re-runs this test.
+    std::env::set_var("XDISPLAY_NO_DISPLAY_CHANGES", "1");
+    // Never click, draw or type on the user's desktop.
+    std::env::set_var("XDISPLAY_NO_INPUT_INJECTION", "1");
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()))
         .init();

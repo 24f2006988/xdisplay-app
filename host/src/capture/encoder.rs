@@ -1,7 +1,9 @@
+#[path = "openh264_blob.rs"]
+pub mod openh264_blob;
+
 use anyhow::{anyhow, bail, Result};
 use openh264::encoder::{Encoder, EncoderConfig, IntraFramePeriod, Profile, UsageType};
 use openh264::formats::{BgraSliceU8, YUVBuffer};
-use openh264::OpenH264API;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -39,6 +41,9 @@ pub trait VideoEncoder: Send {
     fn encode(&mut self, input: FrameInput<'_>, width: u32, height: u32, pts_us: u64) -> Result<Vec<Vec<u8>>>;
 
     fn force_intra_frame(&mut self);
+
+    /// Codec actually emitted by this encoder (may differ from requested if HW fallback occurred).
+    fn codec(&self) -> VideoCodec;
 
     /// Returns output that finished after `encode` returned, without submitting a frame.
     fn drain(&mut self) -> Result<Vec<Vec<u8>>> {
@@ -538,6 +543,10 @@ impl VideoEncoder for MfVideoEncoder {
         }
     }
 
+    fn codec(&self) -> VideoCodec {
+        self.codec
+    }
+
     fn drain(&mut self) -> Result<Vec<Vec<u8>>> {
         let mut out = Vec::new();
         while let Some(kind) = self.events.as_ref().and_then(|e| e.try_recv().ok()) {
@@ -696,7 +705,7 @@ impl SoftwareOpenH264Encoder {
             .background_detection(false)
             .intra_frame_period(IntraFramePeriod::from_num_frames(fps.max(1) * KEYFRAME_SAFETY_SECS));
 
-        let api = OpenH264API::from_source();
+        let api = openh264_blob::load_api()?;
         let mut encoder = Encoder::with_api_config(api, config)?;
         encoder.force_intra_frame();
 
@@ -743,6 +752,10 @@ impl VideoEncoder for SoftwareOpenH264Encoder {
 
     fn force_intra_frame(&mut self) {
         self.encoder.force_intra_frame();
+    }
+
+    fn codec(&self) -> VideoCodec {
+        VideoCodec::H264
     }
 
     fn name(&self) -> &'static str {

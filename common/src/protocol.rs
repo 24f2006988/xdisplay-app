@@ -261,6 +261,9 @@ pub enum ControlMessage {
     /// stop reconnecting by itself (otherwise two open devices would keep taking the screen from
     /// each other). Appended last so older clients, which ignore unknown messages, still work.
     SessionTaken { by_device: String },
+    /// The user ended XDisplay on the PC. The client stops reconnecting and says so. Appended
+    /// last for the same reason as `SessionTaken`.
+    HostEnded,
 }
 
 #[cfg(test)]

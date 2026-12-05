@@ -305,14 +305,28 @@ fn scenario_full_pairing_stream_input_and_passwordless_resume() {
     client.start(base_config(port, Some(TEST_PIN), vec![]));
     assert!(wait_for_status(&client, STATUS_CONNECTED, Duration::from_secs(3)), "expected STATUS_CONNECTED");
 
-    let cred = client.take_new_credential().expect("pairing must hand over credential once");
+    // PairingComplete is the host's first post-handshake message, processed on the receive
+    // thread after STATUS_CONNECTED is set; the app polls for it, so the test does too.
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut cred = None;
+    while cred.is_none() && Instant::now() < deadline {
+        cred = client.take_new_credential();
+        if cred.is_none() {
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    let cred = cred.expect("pairing must hand over credential once");
     assert!(client.take_new_credential().is_none(), "credential must be cleared after taking");
     let expected_cred = format!("{}:{}", hex::encode(&TEST_HOST_ID), hex::encode(&TEST_SECRET));
     assert_eq!(cred, expected_cred);
 
     // 4. Verify lock-free cursor state arrived after the 350 KB IDR frame
     let deadline = Instant::now() + Duration::from_secs(2);
-    while Instant::now() < deadline && client.get_cursor_state().visible == 0 {
+    while Instant::now() < deadline {
+        let cur = client.get_cursor_state();
+        if cur.visible == 1 && (cur.norm_x - 0.44).abs() < 0.002 {
+            break;
+        }
         thread::sleep(Duration::from_millis(10));
     }
     let cur = client.get_cursor_state();
@@ -469,6 +483,58 @@ fn scenario_usb_tether_replug_endpoint_switch_and_session_taken() {
     client.stop();
     s2_stop.store(true, Ordering::Relaxed);
     let _ = s2.join();
+}
+
+#[test]
+fn scenario_host_ended_stops_reconnecting_and_says_so() {
+    // "End XDisplay" on the PC: the tablet must stop retrying instead of waiting for a host
+    // that is gone, and tell the user where to restart it.
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let accepts = Arc::new(AtomicUsize::new(0));
+    let accepts_srv = accepts.clone();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_srv = stop.clone();
+    let srv = thread::spawn(move || {
+        listener.set_nonblocking(true).unwrap();
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    accepts_srv.fetch_add(1, Ordering::SeqCst);
+                    stream.set_nonblocking(false).unwrap();
+                    stream.set_nodelay(true).unwrap();
+                    if let Ok(Some((mut sealer, _, _))) =
+                        accept_encrypted_handshake(&mut stream, TEST_PIN, Some(TEST_SECRET))
+                    {
+                        thread::sleep(Duration::from_millis(80));
+                        let _ = send_ctrl(&mut stream, &ControlMessage::HostEnded, Some(&mut sealer));
+                    }
+                }
+                Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+    });
+
+    let client = TransportClient::new();
+    client.start(base_config(port, None, vec![(TEST_HOST_ID, TEST_SECRET)]));
+    assert!(
+        wait_for_status(&client, STATUS_TAKEN_OVER, Duration::from_secs(3)),
+        "expected the session to end for good (got {})",
+        client.get_status()
+    );
+    assert!(
+        client.last_error().contains("ended on the PC"),
+        "expected the ended-on-PC message, got {:?}",
+        client.last_error()
+    );
+    let count = accepts.load(Ordering::SeqCst);
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(accepts.load(Ordering::SeqCst), count, "client must not reconnect after HostEnded");
+
+    client.stop();
+    stop.store(true, Ordering::Relaxed);
+    let _ = srv.join();
 }
 
 #[test]

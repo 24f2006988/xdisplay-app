@@ -1,9 +1,35 @@
 [package]
 name = "xdisplay-host"
-version = "1.1.0"
+version = "1.3.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "XDisplay Windows host: streams a virtual monitor to an Android tablet and injects its pen and touch input"
+
+[features]
+# Developer-only: compile OpenH264 from source instead of loading Cisco's binary. Never ship a
+# build with this enabled; Cisco's patent license does not cover source-built copies.
+openh264-source = ["openh264/source"]
+
+# Encoder experiments that call the compiled-in OpenH264 directly.
+[[bin]]
+name = "test_config"
+path = "src/bin/test_config.rs"
+required-features = ["openh264-source"]
+
+[[bin]]
+name = "test_e2e_latency"
+path = "src/bin/test_e2e_latency.rs"
+required-features = ["openh264-source"]
+
+[[bin]]
+name = "test_h264_nals"
+path = "src/bin/test_h264_nals.rs"
+required-features = ["openh264-source"]
+
+[[bin]]
+name = "test_yuv"
+path = "src/bin/test_yuv.rs"
+required-features = ["openh264-source"]
 
 [build-dependencies]
 embed-resource = "3"
@@ -18,7 +44,10 @@ bincode = "1.3"
 serde = { version = "1.0", features = ["derive"] }
 byteorder = "1.5"
 bytemuck = "1.16"
-openh264 = "0.9.8"
+# No OpenH264 code is compiled in: the software fallback loads Cisco's prebuilt binary, the only
+# form Cisco's H.264 patent license covers (see src/capture/openh264_blob.rs).
+openh264 = { version = "0.9.8", default-features = false, features = ["libloading"] }
+bzip2 = "0.5"
 if-addrs = "0.15.0"
 socket2 = "0.6.5"
 rusb = { version = "0.9", features = ["vendored"] }

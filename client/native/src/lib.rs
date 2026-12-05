@@ -3,7 +3,7 @@ pub mod discovery;
 pub mod handshake;
 pub mod transport;
 
-use jni::objects::{JClass, JFloatArray, JObject, JString};
+use jni::objects::{JClass, JFloatArray, JIntArray, JObject, JString};
 use jni::sys::{jboolean, jfloat, jint, jlong};
 use jni::JNIEnv;
 use std::sync::OnceLock;
@@ -360,5 +360,33 @@ pub extern "system" fn Java_com_xdisplay_NativeEngine_getCursorState(
         cursor.visible as f32,
     ];
     let _ = env.set_float_array_region(&out_state, 0, &data);
+    1
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_xdisplay_NativeEngine_setDeviceCapabilities(
+    _env: JNIEnv,
+    _class: JClass,
+    supports_hardware_hevc: jboolean,
+    max_decoding_pixel_rate: jint,
+) {
+    let rate = max_decoding_pixel_rate.max(0) as u32;
+    get_client().set_device_capabilities(supports_hardware_hevc != 0, rate);
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_xdisplay_NativeEngine_getStreamSize(
+    env: JNIEnv,
+    _class: JClass,
+    out_size: JIntArray,
+) -> jboolean {
+    let (w, h) = get_client().get_stream_size();
+    if w == 0 || h == 0 {
+        return 0;
+    }
+    let data: [jint; 2] = [w as jint, h as jint];
+    if env.set_int_array_region(&out_size, 0, &data).is_err() {
+        return 0;
+    }
     1
 }

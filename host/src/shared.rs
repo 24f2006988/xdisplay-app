@@ -142,6 +142,9 @@ pub struct HostShared {
     pub target_bitrate_kbps: AtomicU32,
     pub reconfigure_encoder: AtomicBool,
     pub active_codec: Mutex<VideoCodec>,
+    /// Set by capture when the encoder fell back to a different codec (e.g. HEVC -> H.264)
+    /// so the transport notifies the connected client with a fresh `ServerConfig`.
+    pub codec_changed: AtomicBool,
     pub stats: PipelineStats,
     pub pairing: Arc<PairingStore>,
     /// TCP port the transport server actually listens on (see `TransportServer::bind`).
@@ -156,6 +159,10 @@ pub struct HostShared {
     pub manual_bitrate_kbps: AtomicU32,
     /// Open USB (loopback) connections, from accept until close (handshake included).
     pub usb_links: AtomicU32,
+    /// "End XDisplay" was chosen: the transport tells the tablet (`HostEnded`) and then sets
+    /// `host_end_delivered`, so the app can exit without leaving the tablet reconnecting.
+    pub host_ending: tokio::sync::Notify,
+    pub host_end_delivered: AtomicBool,
 }
 
 impl HostShared {
@@ -184,6 +191,7 @@ impl HostShared {
             target_bitrate_kbps: AtomicU32::new(default_kbps),
             reconfigure_encoder: AtomicBool::new(false),
             active_codec: Mutex::new(default_codec),
+            codec_changed: AtomicBool::new(false),
             stats: PipelineStats::default(),
             pairing,
             tcp_port: AtomicU16::new(crate::transport::DEFAULT_PORT),
@@ -191,6 +199,8 @@ impl HostShared {
             chosen_bitrate_kbps: AtomicU32::new(default_kbps),
             manual_bitrate_kbps: AtomicU32::new(0),
             usb_links: AtomicU32::new(0),
+            host_ending: tokio::sync::Notify::new(),
+            host_end_delivered: AtomicBool::new(false),
         }
     }
 
