@@ -109,6 +109,16 @@ public static class XdUsb {
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string ProviderName;
         public long DriverDate; public ulong DriverVersion;
     }
+    // Only the fixed part; Windows writes the hardware IDs past the end into the same buffer.
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct SP_DRVINFO_DETAIL_DATA {
+        public uint cbSize; public uint InfDateLow; public uint InfDateHigh;
+        public uint CompatIDsOffset; public uint CompatIDsLength; public UIntPtr Reserved;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string SectionName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string InfFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string DrvDescription;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 1)] public string HardwareID;
+    }
     [StructLayout(LayoutKind.Sequential)]
     struct SP_PROPCHANGE_PARAMS { public uint cbSize; public uint InstallFunction; public uint StateChange; public uint Scope; public uint HwProfile; }
     [StructLayout(LayoutKind.Sequential)]
@@ -123,6 +133,7 @@ public static class XdUsb {
     const uint DIF_REMOVE = 0x5, DIF_PROPERTYCHANGE = 0x12;
     const uint DICS_PROPCHANGE = 3, DICS_FLAG_GLOBAL = 1, DI_REMOVEDEVICE_GLOBAL = 1;
     const uint DIREG_DEV = 1, KEY_READ_WRITE = 0x20019 | 0x20006;
+    const int ERROR_INSUFFICIENT_BUFFER = 122;
 
     [DllImport("setupapi.dll", SetLastError = true)] static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr cls, IntPtr hwnd);
     [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern IntPtr SetupDiGetClassDevsW(ref Guid cls, IntPtr enumerator, IntPtr hwnd, uint flags);
@@ -133,6 +144,7 @@ public static class XdUsb {
     [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiBuildDriverInfoList(IntPtr set, ref SP_DEVINFO_DATA d, uint type);
     [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiDestroyDriverInfoList(IntPtr set, ref SP_DEVINFO_DATA d, uint type);
     [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetupDiEnumDriverInfoW(IntPtr set, ref SP_DEVINFO_DATA d, uint type, uint index, ref SP_DRVINFO_DATA drv);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetupDiGetDriverInfoDetailW(IntPtr set, ref SP_DEVINFO_DATA d, ref SP_DRVINFO_DATA drv, IntPtr detail, uint size, out uint required);
     [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set, ref SP_DEVINFO_DATA d, uint prop, byte[] buf, uint size);
     [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr set, ref SP_DEVINFO_DATA d, uint prop, out uint type, byte[] buf, uint size, out uint required);
     [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiSetClassInstallParamsW(IntPtr set, ref SP_DEVINFO_DATA d, ref SP_PROPCHANGE_PARAMS p, uint size);
@@ -174,8 +186,8 @@ public static class XdUsb {
         return set;
     }
 
-    // "WinUsb Device" from the inbox winusb.inf, as Device Manager lists it under "Universal
-    // Serial Bus devices" with "Show compatible hardware" unticked.
+    // The WINUSB entry of the inbox winusb.inf ("WinUsb Device" in English), as Device Manager
+    // lists it under "Universal Serial Bus devices" with "Show compatible hardware" unticked.
     static bool FindWinUsbDriver(IntPtr set, ref SP_DEVINFO_DATA dev, out SP_DRVINFO_DATA found) {
         found = new SP_DRVINFO_DATA();
         SP_DEVINSTALL_PARAMS p = new SP_DEVINSTALL_PARAMS();
@@ -190,13 +202,39 @@ public static class XdUsb {
             SP_DRVINFO_DATA drv = new SP_DRVINFO_DATA();
             drv.cbSize = (uint)Marshal.SizeOf(typeof(SP_DRVINFO_DATA));
             if (!SetupDiEnumDriverInfoW(set, ref dev, SPDIT_CLASSDRIVER, i, ref drv)) break;
-            if (drv.Description != null && drv.Description.IndexOf("WinUsb", StringComparison.OrdinalIgnoreCase) >= 0) {
+            // The INF section name is never translated; the description is ("Dispositivo WinUsb"
+            // on Spanish Windows), so it is only the fallback when the section can't be read.
+            string section = DriverSection(set, ref dev, ref drv);
+            bool isWinUsb = section != null
+                ? string.Equals(section, "WINUSB", StringComparison.OrdinalIgnoreCase)
+                : drv.Description != null && drv.Description.IndexOf("WinUsb", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (isWinUsb) {
                 found = drv;
                 return true;
             }
         }
         SetupDiDestroyDriverInfoList(set, ref dev, SPDIT_CLASSDRIVER);
         return false;
+    }
+
+    // The [Models] section a driver entry installs from, e.g. "WINUSB" in winusb.inf; null if
+    // Windows can't say.
+    static string DriverSection(IntPtr set, ref SP_DEVINFO_DATA dev, ref SP_DRVINFO_DATA drv) {
+        int size = 8192;
+        IntPtr buf = Marshal.AllocHGlobal(size);
+        try {
+            Marshal.WriteInt32(buf, Marshal.SizeOf(typeof(SP_DRVINFO_DETAIL_DATA)));
+            uint required;
+            // A long hardware-ID list only fails the variable-length tail; the section is still set.
+            if (!SetupDiGetDriverInfoDetailW(set, ref dev, ref drv, buf, (uint)size, out required) &&
+                Marshal.GetLastWin32Error() != ERROR_INSUFFICIENT_BUFFER)
+                return null;
+            string section = Marshal.PtrToStringUni(
+                new IntPtr(buf.ToInt64() + Marshal.OffsetOf(typeof(SP_DRVINFO_DETAIL_DATA), "SectionName").ToInt64()));
+            return string.IsNullOrEmpty(section) ? null : section;
+        } finally {
+            Marshal.FreeHGlobal(buf);
+        }
     }
 
     static void Restart(IntPtr set, ref SP_DEVINFO_DATA dev) {
@@ -222,7 +260,7 @@ public static class XdUsb {
                 if (!SetupDiSetDeviceRegistryPropertyW(set, ref dev, SPDRP_CLASSGUID, cls, (uint)cls.Length))
                     throw Fail("Setting the device class");
                 if (!FindWinUsbDriver(set, ref dev, out drv))
-                    throw new InvalidOperationException("winusb.inf has no \"WinUsb Device\" entry on this Windows version");
+                    throw new InvalidOperationException("winusb.inf has no WinUSB entry on this Windows version");
             }
             bool reboot;
             if (!DiInstallDevice(IntPtr.Zero, set, ref dev, ref drv, 0, out reboot)) throw Fail("Installing WinUSB");
