@@ -1,0 +1,939 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XDisplay: your Android tablet as a second screen and pen display for Windows</title>
+<meta name="description" content="Free, open-source app that turns an Android tablet or phone into a real second monitor and pen display for Windows. USB tethering or Wi-Fi, no USB debugging, no account.">
+<meta property="og:title" content="XDisplay">
+<meta property="og:description" content="Your Android tablet as a second screen and pen display for Windows.">
+<meta property="og:image" content="https://24f2006988.github.io/xdisplay-app/media/cover.jpg">
+<meta property="og:url" content="https://24f2006988.github.io/xdisplay-app/">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#1B1512">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IM+Fell+English:ital@0;1&family=Libre+Franklin:wght@400;500;700&family=Young+Serif&display=swap" rel="stylesheet">
+<style>
+:root {
+  --board: #1B1512;
+  --parchment: #E9DBB9;
+  --parchment-edge: #c9b285;
+  --cream: #F3EAD6;
+  --ochre: #EFBE2C;
+  --sepia: #3a2617;
+  --sepia-faded: #6d5338;
+  --on-board: #EADFCA;
+  --on-board-faded: #a89a86;
+  --wax: #8F2A1A;
+  --serif: "Young Serif", Georgia, serif;
+  --fell: "IM Fell English", Georgia, serif;
+  --sans: "Libre Franklin", "Segoe UI", system-ui, sans-serif;
+  --grain-paper: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .25 0 0 0 0 .15 0 0 0 .16 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 .55 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0; background: var(--board); color: var(--on-board);
+  font: 400 18px/1.6 var(--sans); -webkit-font-smoothing: antialiased;
+}
+body::after {
+  content: ""; position: fixed; inset: 0; pointer-events: none; z-index: 100;
+  background-image: var(--grain); opacity: .14; mix-blend-mode: overlay;
+}
+a { color: inherit; }
+img { max-width: 100%; height: auto; display: block; }
+h1, h2, h3 { font-family: var(--serif); font-weight: 400; line-height: 1.1; margin: 0; }
+h2 { font-size: clamp(34px, 5vw, 56px); letter-spacing: -.01em; }
+h3 { font-size: 26px; }
+p { margin: 0 0 1em; }
+code { font-family: "Cascadia Mono", Consolas, ui-monospace, monospace; font-size: .9em; }
+.wrap { width: min(1160px, 100% - 48px); margin: 0 auto; }
+section { padding: 110px 0; position: relative; }
+.kicker { font: italic 22px/1 var(--fell); color: var(--ochre); margin-bottom: 14px; display: block; }
+.lede { font-size: 21px; max-width: 640px; }
+.faded { color: var(--on-board-faded); }
+
+/* ---------- parchment folio ---------- */
+.folio {
+  position: relative; color: var(--sepia); padding: 30px 32px;
+  background:
+    radial-gradient(ellipse at 50% 45%, rgba(255,250,235,.55) 0%, rgba(255,250,235,0) 60%),
+    radial-gradient(ellipse at 85% 90%, rgba(150,105,45,.22) 0%, rgba(150,105,45,0) 35%),
+    radial-gradient(ellipse at 8% 12%, rgba(150,105,45,.16) 0%, rgba(150,105,45,0) 30%),
+    var(--grain-paper), var(--parchment);
+  box-shadow: inset 0 0 60px rgba(120, 80, 30, .35);
+}
+.folio .faded, .folio .label { color: var(--sepia-faded); }
+.shadow { filter: drop-shadow(0 12px 16px rgba(0,0,0,.5)) drop-shadow(0 2px 2px rgba(0,0,0,.4)); }
+.sketch { mix-blend-mode: multiply; filter: sepia(.35) contrast(1.05); }
+.caption { font: italic 17px/1.35 var(--fell); color: var(--sepia-faded); margin-top: 10px; }
+.caption.on-board { color: var(--on-board-faded); }
+
+/* buttons */
+.btn {
+  display: inline-block; text-decoration: none; cursor: pointer;
+  font: 700 18px/1.2 var(--sans); padding: 15px 26px 16px; color: var(--sepia);
+  background: var(--grain-paper), var(--cream); border: 1.5px solid rgba(58,38,23,.55);
+  box-shadow: 3px 4px 0 rgba(0,0,0,.35); transition: transform .15s ease, box-shadow .15s ease;
+}
+.btn.primary { background: var(--grain-paper), var(--ochre); }
+.btn:hover { transform: translate(-1px, -2px); box-shadow: 4px 6px 0 rgba(0,0,0,.35); }
+.btn small { display: block; font-weight: 400; font-size: 13px; opacity: .75; margin-top: 2px; }
+.chip { font: 500 16px/1 var(--sans); padding: 10px 16px; cursor: pointer; color: var(--sepia); background: var(--cream); border: 1.5px solid rgba(58,38,23,.4); }
+.chip.on { background: var(--ochre); font-weight: 700; }
+
+/* ---------- announcement + nav ---------- */
+.announce { text-align: center; font-size: 15px; padding: 9px 16px; background: var(--grain-paper), var(--ochre); color: var(--sepia); }
+.announce a { font-weight: 700; }
+nav.top {
+  position: sticky; top: 0; z-index: 50;
+  background: rgba(16, 22, 44, .72); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid rgba(234, 223, 202, .08); transition: background .3s;
+}
+nav.top.scrolled { background: rgba(27, 21, 18, .92); }
+nav.top .wrap { display: flex; align-items: center; gap: 28px; height: 66px; }
+nav.top .brand { font: 26px/1 var(--serif); text-decoration: none; margin-right: auto; }
+nav.top a.link { text-decoration: none; font-weight: 500; font-size: 16px; opacity: .85; }
+nav.top a.link:hover { opacity: 1; text-decoration: underline; text-decoration-color: var(--ochre); text-decoration-thickness: 3px; text-underline-offset: 6px; }
+.star-wrap { position: relative; display: inline-flex; }
+.star {
+  display: inline-flex; align-items: center; gap: 8px; text-decoration: none;
+  font: 700 15px/1 var(--sans); color: var(--sepia); padding: 9px 12px 9px 11px;
+  background: var(--grain-paper), var(--ochre); border: 1.5px solid rgba(58,38,23,.55);
+  box-shadow: 2px 3px 0 rgba(0,0,0,.35); transition: transform .15s;
+}
+.star:hover { transform: translateY(-1px); }
+.star svg { width: 17px; height: 17px; fill: currentColor; }
+.star .count { padding-left: 9px; margin-left: 1px; border-left: 1.5px solid rgba(58,38,23,.35); font-weight: 500; }
+.star .count:empty { display: none; }
+.why-star {
+  position: absolute; top: calc(100% + 9px); left: 50%; translate: -50% 0; white-space: nowrap;
+  font: italic 15px/1 var(--fell); color: var(--on-board); text-decoration: none;
+  padding: 5px 9px; border: 1px solid rgba(234,223,202,.35); background: rgba(27,21,18,.85);
+}
+.why-star:hover { border-color: var(--ochre); color: var(--ochre); }
+
+/* ---------- hero ---------- */
+.hero {
+  padding: 70px 0 0; position: relative; overflow: hidden; min-height: 820px;
+  background: linear-gradient(180deg, #0d1329 0%, #1d2d55 22%, #34507f 42%, #4f6293 55%, #6b6788 66%, #9a6b6a 76%, #c96f3e 88%, #e08848 100%);
+}
+.hero::before { content: ""; position: absolute; inset: 0; background-image: var(--grain); opacity: .5; mix-blend-mode: soft-light; pointer-events: none; }
+.hero .wrap { position: relative; display: grid; grid-template-columns: 1.05fr 1fr; gap: 40px; align-items: start; }
+.hero h1 { font-size: clamp(72px, 9vw, 128px); color: #EFE5D2; letter-spacing: -.02em; text-shadow: 0 4px 30px rgba(10, 15, 35, .35); }
+.hero .sub { font: 500 clamp(22px, 2.4vw, 30px)/1.3 var(--sans); color: #f1e8d6; margin: 26px 0 30px; max-width: 520px; }
+.hero .ctas { display: flex; flex-wrap: wrap; gap: 16px; }
+.hero .meta { margin-top: 18px; font-size: 15px; color: rgba(241, 232, 214, .8); }
+.hero .meta b { color: #fff3dc; }
+.horizon { position: absolute; left: 0; right: 0; bottom: -1px; height: 230px; background: var(--board); }
+.notes { position: relative; z-index: 2; list-style: none; margin: 0; padding: 64px 0 90px; }
+.notes li { font: italic 25px/1.3 var(--fell); color: var(--on-board); padding: 6px 0 6px 40px; position: relative; }
+.notes li::before {
+  content: ""; position: absolute; left: 4px; top: 15px; width: 18px; height: 18px; border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #c2452c, var(--wax) 60%, #5e1a10); box-shadow: 0 1px 2px rgba(0,0,0,.5);
+}
+.notes li u { text-decoration-color: var(--ochre); text-decoration-thickness: 2px; text-underline-offset: 5px; }
+.collage { position: relative; height: 700px; }
+.collage .shot { position: absolute; right: -30px; top: 40px; width: 540px; transform: rotate(3deg); transition: transform .4s ease; }
+.collage .shot:hover { transform: rotate(1.5deg) translateY(-4px); }
+.collage .shot .folio { padding: 14px 14px 46px; }
+.collage .shot .caption { position: absolute; left: 18px; bottom: 12px; margin: 0; }
+.tablet {
+  position: absolute; left: -20px; top: 420px; width: 440px; transform: rotate(-4deg);
+  background: #141110; border-radius: 26px; padding: 16px;
+  box-shadow: 0 30px 50px rgba(0,0,0,.55), inset 0 0 0 2px #2c2522;
+}
+.tablet .screen { border-radius: 8px; overflow: hidden; aspect-ratio: 3200 / 2136; }
+.tablet .screen img { width: 100%; height: 100%; object-fit: cover; }
+
+/* ---------- not a mirror ---------- */
+.statement { padding-top: 60px; }
+.statement .cols { display: grid; grid-template-columns: 1.25fr .9fr; gap: 64px; align-items: center; }
+.statement .lines { font: clamp(40px, 5.4vw, 78px)/1.04 var(--serif); letter-spacing: -.015em; }
+.statement .lines .hl { white-space: nowrap; }
+.statement .lines > span { display: block; color: #5d5047; transition: color .6s ease; }
+.statement .lines > span.lit { color: var(--on-board); }
+.statement .lines .hl { position: relative; display: inline-block; z-index: 0; }
+.statement .lines > span.lit .hl { color: var(--sepia); }
+.statement .lines .hl::before {
+  content: ""; position: absolute; inset: 6% -14px 0 -14px; z-index: -1;
+  background: var(--grain-paper), var(--ochre);
+  transform: scaleX(0); transform-origin: left; transition: transform .7s cubic-bezier(.3,.8,.3,1) .15s;
+}
+.statement .lines > span.lit .hl::before { transform: scaleX(1); }
+.mirror { font: italic 26px/1.35 var(--fell); color: var(--on-board-faded); margin-top: 36px; display: inline-block; transform: scaleX(-1); transition: transform 1s cubic-bezier(.6,0,.2,1); cursor: default; }
+.mirror.flip { transform: scaleX(1); }
+.vitruvian .folio { padding: 18px 18px 20px; }
+.statement p.lede { margin-top: 30px; }
+
+/* ---------- scroll demo: PC + tablet/phone ---------- */
+.demo { height: 640vh; padding: 0; }
+.demo-pin { position: sticky; top: 66px; height: calc(100vh - 66px); display: flex; flex-direction: column; overflow: hidden; }
+.demo-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 30px; padding-top: 26px; }
+.demo-caps { position: relative; flex: 1; min-height: 2.3em; font-size: clamp(28px, 3.6vw, 50px); }
+.demo-caps h2 { position: absolute; inset: 0 0 auto 0; font-size: 1em; max-width: 860px; opacity: 0; translate: 0 14px; transition: opacity .45s ease, translate .45s ease; }
+.demo-caps h2.on { opacity: 1; translate: 0 0; }
+.demo-caps h2 em { font: italic 1em var(--fell); color: var(--ochre); }
+.demo-bars { display: flex; gap: 6px; padding-top: 14px; }
+.demo-bars i { width: 34px; height: 3px; background: rgba(234,223,202,.18); position: relative; overflow: hidden; }
+.demo-bars i b { position: absolute; inset: 0; background: var(--ochre); transform-origin: left; transform: scaleX(0); }
+.stage-wrap { flex: 1; position: relative; min-height: 0; }
+.stage { position: absolute; left: 50%; top: 50%; width: 1160px; height: 470px; transform-origin: 50% 50%; }
+.stage .scr, .stage .bezel, .stage .win, .stage .cursor, .stage .ripple { will-change: transform; }
+#scr-dev, #dev-bezel, .scr .win, .scr .cursor, .scr .ripple { left: 0; top: 0; }
+.demo-foot { display: flex; justify-content: space-between; padding-bottom: 22px; font-size: 15px; color: var(--on-board-faded); }
+.demo-foot #demo-label { color: var(--on-board); font-weight: 500; }
+.demo-foot .scroll-cue { font: italic 18px var(--fell); }
+
+.bezel { position: absolute; background: #121010; box-shadow: 0 30px 50px rgba(0,0,0,.55), inset 0 0 0 2px #2d2724; }
+.bezel.pc { border-radius: 14px; }
+.stand { position: absolute; left: 284px; top: 428px; width: 100px; height: 34px; background: linear-gradient(#2a2420, #171311); clip-path: polygon(18% 0, 82% 0, 100% 100%, 0 100%); }
+.foot { position: absolute; left: 224px; top: 460px; width: 220px; height: 8px; border-radius: 4px; background: #241e1b; }
+.scr { position: absolute; overflow: hidden; }
+.scr.pc { left: 14px; top: 14px; width: 640px; height: 400px; border-radius: 3px; }
+.wall { position: absolute; inset: 0; background: linear-gradient(180deg, #0d1329 0%, #1d2d55 25%, #34507f 46%, #4f6293 58%, #6b6788 68%, #9a6b6a 78%, #c96f3e 90%, #e08848 100%); }
+.wall::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 26%; background: var(--board); clip-path: polygon(0 30%, 6% 18%, 13% 28%, 21% 12%, 30% 26%, 38% 16%, 47% 30%, 55% 14%, 64% 24%, 72% 10%, 81% 26%, 90% 16%, 100% 24%, 100% 100%, 0 100%); }
+.taskbar { position: absolute; left: 0; right: 0; bottom: 0; height: 28px; background: rgba(20,16,14,.88); display: flex; align-items: center; gap: 10px; padding: 0 12px; font: 500 11px var(--sans); color: var(--on-board); z-index: 3; }
+.taskbar .start { width: 14px; height: 14px; border-radius: 50%; background: var(--ochre); }
+.taskbar .app { width: 18px; height: 3px; background: rgba(234,223,202,.5); margin-top: 18px; }
+.taskbar .clock { margin-left: auto; opacity: .85; }
+.win { position: absolute; background: var(--cream); box-shadow: 0 10px 24px rgba(0,0,0,.45); border-radius: 4px; overflow: hidden; display: flex; flex-direction: column; }
+.win .tb { height: 22px; flex: none; display: flex; align-items: center; gap: 6px; padding: 0 8px; font: 500 10.5px/1 var(--sans); color: var(--sepia); background: #e2d5bb; border-bottom: 1px solid rgba(58,38,23,.18); white-space: nowrap; overflow: hidden; }
+.win .tb span { margin-right: auto; overflow: hidden; text-overflow: ellipsis; }
+.win .tb i { width: 8px; height: 8px; border-radius: 50%; background: rgba(58,38,23,.25); flex: none; }
+.win .cv { position: relative; flex: 1; background: var(--grain-paper), var(--parchment); overflow: hidden; }
+.win .cv img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; mix-blend-mode: multiply; opacity: .55; }
+.win .cv svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.win .cv svg > path { fill: none; stroke: #3a2617; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+.win.dash .cv { background: #1b1512; }
+.win.dash .cv img { object-fit: cover; object-position: top; mix-blend-mode: normal; opacity: 1; }
+.cursor { position: absolute; width: 16px; height: 22px; z-index: 5; opacity: 0; pointer-events: none; }
+.dev-bezel { border-radius: 24px; }
+.scr.dev { border-radius: 10px; }
+.scr.dev .waiting { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 4; }
+.ripple { position: absolute; width: 16px; height: 16px; margin: -8px 0 0 -8px; border-radius: 50%; border: 2px solid var(--ochre); opacity: 0; z-index: 6; }
+
+/* ---------- pen test ---------- */
+.pentest .cols { display: grid; grid-template-columns: 300px 1fr; gap: 40px; align-items: start; margin-top: 40px; }
+.pentest .hands { transform: rotate(-2deg); }
+.pentest .hands .folio { padding: 16px 16px 18px; }
+.pentest .main .folio { padding: 30px 32px 32px; }
+.pentest .head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 12px 30px; margin-bottom: 18px; }
+.pentest h3 { font-size: 40px; }
+.grid {
+  position: relative; height: 380px; border: 1px solid rgba(110,80,50,.5); touch-action: none; cursor: crosshair;
+  background-color: rgba(255,250,235,.35);
+  background-image: linear-gradient(rgba(110,80,50,.22) 1px, transparent 1px), linear-gradient(90deg, rgba(110,80,50,.22) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+.grid canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.grid .readout { position: absolute; left: 24px; top: 16px; font-size: 21px; pointer-events: none; }
+.grid .hint { position: absolute; left: 24px; top: 50px; font: italic 18px var(--fell); color: var(--sepia-faded); pointer-events: none; }
+.pentest .tools { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 18px; }
+
+/* ---------- how it works ---------- */
+.plate { margin-top: 50px; }
+.plate .folio { padding: 18px 18px 16px; transform: rotate(-.5deg); }
+.plate img { width: 100%; max-height: 420px; object-fit: cover; object-position: 50% 40%; }
+.pipeline { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; margin-top: 30px; position: relative; }
+.pipeline .step { padding: 24px 22px 26px; }
+.seal {
+  width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center;
+  font: 22px/1 var(--fell); color: #f3d9c4;
+  background: radial-gradient(circle at 35% 30%, #c2452c, var(--wax) 55%, #5e1a10);
+  box-shadow: 0 2px 3px rgba(0,0,0,.45), inset 0 0 0 3px rgba(0,0,0,.12);
+}
+.pipeline h3 { font-size: 23px; margin: 14px 0 8px; }
+.pipeline p { font-size: 16px; margin: 0; color: var(--sepia-faded); }
+.pipeline .shadow:nth-child(odd) { transform: rotate(-.8deg); }
+.pipeline .shadow:nth-child(even) { transform: rotate(.7deg) translateY(12px); }
+.bignum { display: flex; flex-wrap: wrap; align-items: baseline; gap: 18px 40px; margin-top: 80px; }
+.bignum .num { font: clamp(80px, 12vw, 150px)/0.9 var(--serif); }
+.bignum .num small { font-size: .35em; }
+.bignum p { max-width: 460px; margin: 0; color: var(--on-board-faded); }
+
+/* ---------- connect ---------- */
+.cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 26px; margin-top: 54px; align-items: start; }
+.card { padding: 28px 30px 30px; }
+.card h3 { font-size: 30px; margin: 4px 0 6px; }
+.card .tag { font-weight: 700; margin-bottom: 14px; }
+.card p { font-size: 16px; color: var(--sepia-faded); margin: 0; }
+.card .note { font: italic 19px/1 var(--fell); color: var(--wax); }
+.card .fly { width: 70%; margin: -6px 0 6px auto; -webkit-mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 55%, transparent 100%); mask-image: radial-gradient(ellipse 50% 50% at 50% 50%, #000 55%, transparent 100%); }
+.cards .shadow:nth-child(1) { transform: rotate(-1deg); }
+.cards .shadow:nth-child(2) { transform: rotate(.8deg) translateY(18px); }
+.cards .shadow:nth-child(3) { transform: rotate(-.4deg) translateY(6px); }
+
+/* ---------- install ---------- */
+.install .cols { display: grid; grid-template-columns: 1fr 1.1fr; gap: 70px; align-items: start; }
+.steps { list-style: none; margin: 46px 0 0; padding: 0; counter-reset: s; }
+.steps li { counter-increment: s; position: relative; padding: 0 0 34px 74px; }
+.steps li::before {
+  content: counter(s, upper-roman); position: absolute; left: 0; top: -6px; width: 50px; height: 50px; border-radius: 50%;
+  display: grid; place-items: center; font: 21px/50px var(--fell); text-align: center; color: #f3d9c4;
+  background: radial-gradient(circle at 35% 30%, #c2452c, var(--wax) 55%, #5e1a10);
+  box-shadow: 0 2px 3px rgba(0,0,0,.45), inset 0 0 0 3px rgba(0,0,0,.12);
+}
+.steps h3 { font-size: 27px; margin-bottom: 8px; }
+.steps p { color: var(--on-board-faded); margin: 0 0 12px; }
+.steps b { color: var(--on-board); }
+.mini-dash { padding: 28px 30px 30px; }
+.mini-dash h3 { font-size: 30px; }
+.mini-dash .pin { font: 76px/1 var(--serif); margin: 20px 0 6px; }
+.mini-dash .kv { display: grid; grid-template-columns: 150px 1fr; gap: 10px 20px; font-size: 18px; margin-top: 8px; }
+.status { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 16px; margin-bottom: 18px; }
+.status i { width: 11px; height: 11px; border-radius: 50%; background: var(--ochre); animation: pulse 2s infinite; }
+@keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(239,190,44,.6); } 70%, 100% { box-shadow: 0 0 0 10px rgba(239,190,44,0); } }
+
+/* ---------- security ---------- */
+.security .list { margin-top: 46px; border-top: 1px solid rgba(234,223,202,.14); }
+.security .row { display: grid; grid-template-columns: 300px 1fr; gap: 40px; padding: 30px 0; border-bottom: 1px solid rgba(234,223,202,.14); }
+.security .row h3 { font-size: 28px; }
+.security .row p { color: var(--on-board-faded); margin: 0; }
+.security .row p b { color: var(--on-board); }
+
+/* ---------- runs on ---------- */
+table.runs { width: 100%; border-collapse: collapse; font-size: 18px; }
+table.runs th, table.runs td { text-align: left; padding: 18px 20px 18px 0; border-bottom: 1px solid rgba(110,80,50,.3); vertical-align: top; }
+table.runs th { font: 24px/1.2 var(--serif); width: 34%; }
+table.runs tr:last-child th, table.runs tr:last-child td { border-bottom: 0; }
+
+/* ---------- open ---------- */
+.open .cols { display: grid; grid-template-columns: 300px 1fr; gap: 60px; align-items: center; }
+.open .portrait { transform: rotate(2deg); }
+.open .portrait .folio { padding: 14px 14px 16px; }
+.open .lede { margin: 22px 0 18px; }
+.open .why { color: var(--on-board-faded); max-width: 620px; }
+.open .ctas { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 30px; }
+
+footer { padding: 60px 0 70px; border-top: 1px solid rgba(234,223,202,.12); font-size: 15px; color: var(--on-board-faded); }
+footer .wrap { display: grid; grid-template-columns: 1.4fr 1fr; gap: 40px; }
+footer .brand { font: 34px/1 var(--serif); color: var(--on-board); margin-bottom: 12px; }
+footer ul { list-style: none; margin: 0; padding: 0; columns: 2; }
+footer li { margin-bottom: 8px; }
+footer a { color: var(--on-board); text-decoration: none; }
+footer a:hover { text-decoration: underline; text-decoration-color: var(--ochre); }
+footer .credits { grid-column: 1 / -1; font-size: 13px; }
+footer .credits a { color: var(--on-board-faded); text-decoration: underline; }
+
+.reveal { opacity: 0; translate: 0 26px; transition: opacity .7s ease, translate .7s ease; }
+.reveal.in { opacity: 1; translate: 0 0; }
+
+@media (max-width: 980px) {
+  .hero .wrap, .statement .cols, .install .cols, footer .wrap, .pentest .cols, .open .cols { grid-template-columns: 1fr; }
+  .collage { height: 560px; }
+  .collage .shot { right: auto; left: 8%; width: 86%; max-width: 560px; }
+  .tablet { top: 300px; width: 62%; max-width: 420px; left: 0; }
+  .notes { padding: 30px 0 70px; }
+  .vitruvian, .pentest .hands, .open .portrait { max-width: 320px; }
+  .pipeline { grid-template-columns: 1fr 1fr; margin-top: 24px; padding: 0; }
+  .cards { grid-template-columns: 1fr; }
+  .cards .shadow:nth-child(n) { transform: none; }
+  .security .row { grid-template-columns: 1fr; gap: 10px; }
+  nav.top a.link.hide-m { display: none; }
+}
+@media (max-width: 600px) {
+  body { font-size: 17px; }
+  section { padding: 80px 0; }
+  .wrap { width: calc(100% - 32px); }
+  .collage { height: 420px; }
+  .tablet { top: 210px; }
+  .pipeline { grid-template-columns: 1fr; }
+  .pipeline .shadow:nth-child(n) { transform: none; }
+  .mini-dash .pin { font-size: 56px; }
+  .mini-dash .kv { grid-template-columns: 120px 1fr; font-size: 16px; }
+  table.runs th { width: auto; display: block; padding-bottom: 4px; border: 0; }
+  table.runs td { display: block; padding-top: 0; }
+  nav.top .wrap { gap: 16px; }
+  nav.top a.link.hide-s { display: none; }
+  .grid { height: 300px; }
+  .statement .lines .hl::before { inset: 6% -6px 0 -6px; }
+  .demo-head { flex-direction: column-reverse; gap: 14px; padding-top: 18px; }
+  .demo-bars { padding-top: 0; }
+  .demo-bars i { flex: 1; }
+  .demo-bars, .demo-caps { align-self: stretch; }
+  .why-star { display: none; }
+  .demo-caps { flex: none; font-size: 30px; min-height: 3.4em; }
+  .notes li { font-size: 21px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .reveal { opacity: 1; translate: none; transition: none; }
+  .statement .lines > span, .statement .lines .hl::before, .mirror { transition: none; }
+  .status i { animation: none; }
+}
+</style>
+</head>
+<body>
+
+<div class="announce">
+  New in 1.3.1: the cursor shows from the very first launch, and USB setup works on non-English Windows.
+  <a href="https://github.com/24f2006988/xdisplay-app/releases/latest">Release notes</a>
+</div>
+
+<nav class="top" id="nav">
+  <div class="wrap">
+    <a class="brand" href="#top">XDisplay</a>
+    <a class="link hide-m" href="#see-it">See it work</a>
+    <a class="link hide-m" href="#how">How it works</a>
+    <a class="link hide-s" href="#connect">Connect</a>
+    <a class="link hide-s" href="#install">Install</a>
+    <a class="link hide-m" href="#security">Security</a>
+    <span class="star-wrap">
+      <a class="star" href="https://github.com/24f2006988/xdisplay-app" aria-label="Star XDisplay on GitHub">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 .9l2.2 4.6 5 .7-3.6 3.5.9 5L8 12.3l-4.5 2.4.9-5L.8 6.2l5-.7z"/></svg>Star<span class="count" id="stars"></span>
+      </a>
+      <a class="why-star" href="#why-star">Why star?</a>
+    </span>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="horizon torn" data-edge="top" data-amp="16" data-step="22" data-seed="7"></div>
+  <div class="wrap">
+    <div>
+      <h1>XDisplay</h1>
+      <p class="sub">Your Android tablet as a second screen and pen display for Windows.</p>
+      <div class="ctas">
+        <a class="btn primary" id="dl-exe" href="https://github.com/24f2006988/xdisplay-app/releases/latest">Download for Windows<small>Windows 10 or 11, 64-bit</small></a>
+        <a class="btn" id="dl-apk" href="https://github.com/24f2006988/xdisplay-app/releases/latest">Get the Android app<small>Android 8.0 or newer</small></a>
+      </div>
+      <p class="meta">Free and open source under GPL-3.0<span id="dl-count"></span></p>
+      <ul class="notes">
+        <li>Pen pressure, tilt and touch</li>
+        <li>USB or Wi-Fi, <u>no USB debugging</u></li>
+        <li>No account, nothing goes online</li>
+      </ul>
+    </div>
+    <div class="collage" aria-hidden="true">
+      <div class="shot shadow">
+        <div class="folio torn" data-edge="all" data-amp="3" data-step="12" data-seed="21">
+          <img src="media/dashboard.png" alt="" width="1488" height="1400">
+          <p class="caption">The dashboard on your PC</p>
+        </div>
+      </div>
+      <div class="tablet">
+        <div class="screen"><img src="media/tablet-waiting.png" alt="" width="3200" height="2136"></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main>
+
+<section class="statement" id="mirror">
+  <div class="wrap cols">
+    <div>
+      <div class="lines" id="lines">
+        <span>Not a mirror.</span>
+        <span>Not a remote desktop.</span>
+        <span><span class="hl">A real monitor.</span></span>
+      </div>
+      <div class="mirror" id="mirror-text" title="Leonardo wrote his notebooks in mirror script.">Leonardo wrote in mirror script. Your screen shouldn't.</div>
+      <p class="lede">A virtual display driver gives Windows a genuine extra screen at your tablet's own resolution and refresh rate. You arrange it in <b>Settings &gt; System &gt; Display</b>, drag windows onto it, and it behaves like any monitor you plugged in.</p>
+      <p class="faded">When you're done, <b>End XDisplay</b> removes the extra screen and closes everything. Nothing is left running.</p>
+    </div>
+    <figure class="vitruvian shadow reveal" style="margin:0; transform: rotate(1.5deg)">
+      <div class="folio torn" data-edge="all" data-amp="3" data-step="12" data-seed="31">
+        <img class="sketch" src="media/davinci/vitruvian.jpg" alt="Leonardo da Vinci's Vitruvian Man: a man in two overlapping poses inside a circle and a square, with mirror-written notes above and below." width="1225" height="1697" loading="lazy">
+        <figcaption class="caption">Every proportion right. Your tablet gets its own resolution and refresh rate, not a scaled copy. <br><span style="font-size:14px">Leonardo, <i>Vitruvian Man</i>, c. 1490</span></figcaption>
+      </div>
+    </figure>
+  </div>
+</section>
+
+<section class="demo" id="see-it" aria-label="See XDisplay work, step by step">
+  <div class="demo-pin">
+    <div class="wrap demo-head">
+      <div class="demo-caps" id="demo-caps">
+        <h2 class="on">This is your PC. <em>One screen.</em></h2>
+        <h2>Plug in your tablet. <em>Windows gets a second monitor.</em></h2>
+        <h2>Drag a window across. <em>It moves; nothing is copied.</em></h2>
+        <h2>Then draw on it. <em>Pressure and tilt reach your app.</em></h2>
+        <h2>Or use a phone. <em>Any Android 8.0 or newer.</em></h2>
+        <h2>End XDisplay. <em>The screen goes, your windows come home.</em></h2>
+      </div>
+      <div class="demo-bars" id="demo-bars"><i><b></b></i><i><b></b></i><i><b></b></i><i><b></b></i><i><b></b></i><i><b></b></i></div>
+    </div>
+    <div class="stage-wrap" id="stage-wrap">
+      <div class="stage" id="stage" aria-hidden="true">
+        <div class="bezel pc" style="left:0; top:0; width:668px; height:428px"></div>
+        <div class="stand"></div><div class="foot"></div>
+        <div class="scr pc" id="scr-pc">
+          <div class="wall"></div>
+          <div class="win dash" style="left:390px; top:30px; width:224px; height:220px">
+            <div class="tb"><span>XDisplay</span><i></i><i></i></div>
+            <div class="cv"><img src="media/dashboard.png" alt=""></div>
+          </div>
+          <div class="taskbar"><span class="start"></span><span class="app"></span><span class="app"></span><span class="clock">10:42</span></div>
+        </div>
+        <div class="bezel dev-bezel" id="dev-bezel"></div>
+        <div class="scr dev" id="scr-dev">
+          <div class="wall"></div>
+          <img class="waiting" id="dev-waiting" src="media/tablet-waiting.png" alt="">
+        </div>
+      </div>
+    </div>
+    <div class="wrap demo-foot"><span id="demo-label">Display 1 &middot; 2560 &times; 1600</span><span class="scroll-cue">scroll</span></div>
+  </div>
+</section>
+
+<section class="pentest" id="demo">
+  <div class="wrap">
+    <span class="kicker">Try the pen test</span>
+    <h2 class="reveal">Draw here. Press harder.</h2>
+    <p class="lede faded reveal" style="margin-top:18px">This is the same pen test area as on the XDisplay dashboard. With a stylus, the line follows your pressure; on a tablet connected through XDisplay, so does every Windows Ink app.</p>
+    <div class="cols">
+      <figure class="hands shadow reveal" style="margin:0">
+        <div class="folio torn" data-edge="all" data-amp="3" data-step="12" data-seed="41">
+          <img class="sketch" src="media/davinci/hands.jpg" alt="Leonardo da Vinci's silverpoint study of a woman's hands and arms." width="730" height="1042" loading="lazy">
+          <figcaption class="caption">The hand that holds the pen. <span style="font-size:14px">Leonardo, <i>Study of hands</i>, c. 1474</span></figcaption>
+        </div>
+      </figure>
+      <div class="main shadow reveal">
+        <div class="folio torn" data-edge="all" data-amp="3" data-step="14" data-seed="42">
+          <div class="head">
+            <h3>Pen test</h3>
+            <span class="faded" id="pen-kind">Waiting for a pointer</span>
+          </div>
+          <div class="grid" id="grid">
+            <canvas id="ink"></canvas>
+            <div class="readout" id="readout">Pointer at 0, 0 with pressure 0.00</div>
+            <div class="hint" id="hint">Draw with a mouse, finger or pen.</div>
+          </div>
+          <div class="tools">
+            <button class="chip on" data-color="#3a2617">Sepia</button>
+            <button class="chip" data-color="#8F2A1A">Red chalk</button>
+            <button class="chip" data-color="#2c4a86">Dusk blue</button>
+            <button class="chip" id="clear" style="margin-left:auto">Clear</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <span class="kicker">How it works</span>
+    <h2 class="reveal">Graphics card in, hardware decoder out.</h2>
+    <p class="lede faded reveal" style="margin-top:18px">No viewer app or browser tab sits in the way. Like a train of gears, each part hands the frame straight to the next.</p>
+    <figure class="plate shadow reveal" style="margin-bottom:0">
+      <div class="folio torn" data-edge="all" data-amp="3" data-step="14" data-seed="51">
+        <img class="sketch" src="media/davinci/hoist.jpg" alt="Leonardo da Vinci's pen drawing of Brunelleschi's three-speed hoist: a frame of gears, screws and wheels." width="1068" height="756" loading="lazy">
+        <figcaption class="caption">Leonardo, studies of Brunelleschi's three-speed hoist, c. 1480. Codex Atlanticus, Biblioteca Ambrosiana.</figcaption>
+      </div>
+    </figure>
+    <div class="pipeline">
+      <div class="shadow reveal"><div class="folio step torn" data-edge="all" data-amp="3" data-seed="61">
+        <div class="seal">I</div><h3>Windows draws it</h3><p>The virtual display driver adds a real monitor at your tablet's resolution, from 60 to 144 Hz.</p>
+      </div></div>
+      <div class="shadow reveal"><div class="folio step torn" data-edge="all" data-amp="3" data-seed="62">
+        <div class="seal">II</div><h3>Your GPU encodes it</h3><p>Any recent NVIDIA, AMD or Intel graphics card captures and encodes the screen in hardware, as HEVC or H.264.</p>
+      </div></div>
+      <div class="shadow reveal"><div class="folio step torn" data-edge="all" data-amp="3" data-seed="63">
+        <div class="seal">III</div><h3>Over USB or Wi-Fi</h3><p>Encrypted on your own cable or network. Nothing goes through the internet.</p>
+      </div></div>
+      <div class="shadow reveal"><div class="folio step torn" data-edge="all" data-amp="3" data-seed="64">
+        <div class="seal">IV</div><h3>The tablet shows it</h3><p>Its hardware decoder puts the frame on screen, and your pen and touch travel back the same way.</p>
+      </div></div>
+    </div>
+    <div class="bignum reveal">
+      <div class="num">3&ndash;7<small> ms</small></div>
+      <p>From capture to cable on the PC, depending on the tablet's resolution. When you draw, the tablet paints a preview stroke under the pen straight away, so the line keeps up with your hand while the PC catches up.</p>
+    </div>
+  </div>
+</section>
+
+<section id="connect">
+  <div class="wrap">
+    <span class="kicker">Connect</span>
+    <h2 class="reveal">Three ways in. One is all you need.</h2>
+    <div class="cards">
+      <div class="shadow reveal"><div class="folio card torn" data-edge="all" data-amp="3" data-seed="71">
+        <span class="note">Recommended</span>
+        <h3>USB tethering</h3>
+        <div class="tag">Works on every Android device.</div>
+        <p>Plug in, tap <b>Turn on USB tethering</b>, and pick your PC. No USB debugging, no Developer options. Your PC keeps its own internet, and it reconnects by itself every time you plug in.</p>
+      </div></div>
+      <div class="shadow reveal"><div class="folio card torn" data-edge="all" data-amp="3" data-seed="73">
+        <span class="note">No cable</span>
+        <img class="sketch fly" src="media/davinci/flying-machine.jpg" alt="Leonardo da Vinci's sketch of a winged flying machine." width="508" height="443" loading="lazy">
+        <h3>Wi-Fi</h3>
+        <div class="tag">PCs on your network show up on their own.</div>
+        <p>Tap your PC under <b>PCs on this Wi-Fi</b>, or type its address, then the PIN once. Best on 5 GHz Wi-Fi close to the router.</p>
+      </div></div>
+      <div class="shadow reveal"><div class="folio card torn" data-edge="all" data-amp="3" data-seed="75">
+        <span class="note">For developers</span>
+        <h3>USB debugging</h3>
+        <div class="tag">If you already live in adb.</div>
+        <p><code>adb reverse</code> still works, as does the older per-device USB accessory setup from the Start menu.</p>
+      </div></div>
+    </div>
+  </div>
+</section>
+
+<section class="install" id="install">
+  <div class="wrap cols">
+    <div>
+      <span class="kicker">Install</span>
+      <h2 class="reveal">One installer. One app. One PIN.</h2>
+      <ol class="steps">
+        <li class="reveal"><h3>Install on the PC</h3>
+          <p>Run <b>XDisplay-Setup.exe</b> from the latest release. It installs the app and the display driver, and sets up Windows Firewall for USB and Wi-Fi.</p></li>
+        <li class="reveal"><h3>Install on the tablet</h3>
+          <p>Install <b>XDisplay.apk</b> from the same release. Android 8.0 or newer; a stylus is optional.</p></li>
+        <li class="reveal"><h3>Connect once</h3>
+          <p>Plug in the cable, tap <b>Turn on USB tethering</b>, then tap your PC and type the PIN from its dashboard. Next time, it connects by itself.</p></li>
+        <li class="reveal"><h3>Place the screen</h3>
+          <p>Drag the new monitor in <b>Settings &gt; System &gt; Display</b> to where the tablet sits on your desk.</p></li>
+      </ol>
+      <div style="display:flex;flex-wrap:wrap;gap:16px;padding-left:74px">
+        <a class="btn primary" id="dl-exe-2" href="https://github.com/24f2006988/xdisplay-app/releases/latest">Download for Windows</a>
+        <a class="btn" href="https://github.com/24f2006988/xdisplay-app/blob/main/docs/GUIDE.md">Read the full guide</a>
+      </div>
+    </div>
+    <div style="padding-top:40px">
+      <div class="status"><i></i><span id="status-text">Waiting for a tablet</span></div>
+      <div class="shadow reveal">
+        <div class="folio mini-dash torn" data-edge="all" data-amp="3" data-step="14" data-seed="91">
+          <h3>Pair a new tablet</h3>
+          <div class="pin" id="pin">370 130</div>
+          <p class="faded" style="margin-bottom:24px">Type it on the tablet once. USB asks you here.</p>
+          <div class="kv">
+            <span class="label">USB tethering</span><span>192.168.42.10</span>
+            <span class="label">Network</span><span>192.168.1.24</span>
+            <span class="label">Paired</span><span id="paired">Nobody yet</span>
+            <span class="label">Stream</span><span id="stream">Idle</span>
+          </div>
+          <div style="margin-top:24px"><button class="chip" id="newpin">New PIN</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="security" id="security">
+  <div class="wrap">
+    <span class="kicker">Security</span>
+    <h2 class="reveal">Only your tablet gets in.</h2>
+    <div class="list">
+      <div class="row reveal"><h3>The PIN is the key</h3>
+        <p>A new tablet has to prove it knows the PC's single-use 6-digit PIN over Wi-Fi, or you approve it at the PC over USB. Pairing pauses after five wrong PINs.</p></div>
+      <div class="row reveal"><h3>The PIN never travels</h3>
+        <p>Pairing uses a password-authenticated key exchange (<b>SPAKE2</b>), so the PIN can't be read or guessed from captured traffic. Afterwards each tablet reconnects with its own 32-byte secret.</p></div>
+      <div class="row reveal"><h3>Everything is encrypted</h3>
+        <p>Every packet is encrypted and authenticated with <b>ChaCha20-Poly1305</b>. Firewall rules cover only XDisplay on local subnets; public networks stay closed.</p></div>
+      <div class="row reveal"><h3>No account, no server</h3>
+        <p>There's nothing to sign up for and nothing to phone home to. Your screen never leaves your desk.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="runs">
+  <div class="wrap">
+    <span class="kicker">Runs on</span>
+    <h2 class="reveal">The hardware you already own.</h2>
+    <div class="shadow reveal" style="margin-top:44px">
+      <div class="folio torn" data-edge="all" data-amp="3" data-step="16" data-seed="101" style="padding: 20px 36px 24px">
+        <table class="runs">
+          <tr><th>Windows PC</th><td>Windows 10 (version 1903 or newer) or Windows 11, 64-bit. Any recent NVIDIA, AMD or Intel graphics encodes in hardware.</td></tr>
+          <tr><th>Android tablet or phone</th><td>Android 8.0 or newer. Tablet resolution at 60 to 144 Hz, HEVC or H.264 hardware decoding.</td></tr>
+          <tr><th>Stylus</th><td>Optional. Pressure, tilt, hover and the barrel button reach every app that supports Windows Ink, with a <b>Pen only</b> mode for palm rejection.</td></tr>
+          <tr><th>Touch</th><td>Tap, scroll, pinch to zoom into part of the screen, and shortcut keys for undo, redo, modifiers and brush size.</td></tr>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="open" id="why-star">
+  <div class="wrap cols">
+    <figure class="portrait shadow reveal" style="margin:0">
+      <div class="folio torn" data-edge="all" data-amp="3" data-step="12" data-seed="111">
+        <img class="sketch" src="media/davinci/self-portrait.jpg" alt="Red chalk drawing presumed to be Leonardo da Vinci's self-portrait: an old man with long hair and a flowing beard." width="1280" height="1995" loading="lazy">
+        <figcaption class="caption">Presumed self-portrait, c. 1512. His notebooks stayed private for centuries.</figcaption>
+      </div>
+    </figure>
+    <div>
+      <span class="kicker">Built in the open</span>
+      <h2 class="reveal">Our notebooks are public.</h2>
+      <p class="lede reveal">Every line of XDisplay is on GitHub under GPL-3.0. If it saved you buying a second monitor or a pen display, a star is the easiest way to say so.</p>
+      <p class="why reveal"><b style="color:var(--on-board)">Why star?</b> GitHub ranks projects by stars, so each one helps the next person looking for a free second screen find XDisplay. Found a bug? Open an issue with your Windows version, your tablet's model and the log files (Start menu &gt; XDisplay &gt; Log files).</p>
+      <div class="ctas reveal">
+        <a class="btn primary" href="https://github.com/24f2006988/xdisplay-app">&#9733; Star on GitHub</a>
+        <a class="btn" href="https://github.com/24f2006988/xdisplay-app/issues/new">Report a problem</a>
+        <button class="btn" id="share">Share XDisplay</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>
+      <div class="brand">XDisplay</div>
+      <p>Your Android tablet as a second screen and pen display for Windows. Free software under the GNU General Public License v3.0 or later.</p>
+    </div>
+    <ul>
+      <li><a href="https://github.com/24f2006988/xdisplay-app">Source</a></li>
+      <li><a href="https://github.com/24f2006988/xdisplay-app/releases">Releases</a></li>
+      <li><a href="https://github.com/24f2006988/xdisplay-app/blob/main/docs/GUIDE.md">Guide</a></li>
+      <li><a href="https://github.com/24f2006988/xdisplay-app/blob/main/docs/GUIDE.md#troubleshooting">Troubleshooting</a></li>
+      <li><a href="https://github.com/24f2006988/xdisplay-app/blob/main/ARCHITECTURE.md">How it works</a></li>
+      <li><a href="https://github.com/24f2006988/xdisplay-app/blob/main/LICENSE">GPL-3.0 license</a></li>
+    </ul>
+    <p class="credits">Drawings by Leonardo da Vinci, public domain, from Wikimedia Commons:
+      <a href="https://commons.wikimedia.org/wiki/File:Da_Vinci_Vitruve_Luc_Viatour.jpg">Vitruvian Man</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Leonardo_da_Vinci_-_Study_of_hands_-_WGA12812.jpg">Study of hands</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Leonardo_da_vinci,_argano_a_tre_velocit%C3%A0_di_Brunelleschi,_1480_circa,_biblioteca_ambrosiana,_CA,_c._1083_v.jpg">three-speed hoist</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Design_for_a_Flying_Machine.jpg">flying machine</a>,
+      <a href="https://commons.wikimedia.org/wiki/File:Leonardo_da_Vinci_-_presumed_self-portrait_-_WGA12798.jpg">self-portrait</a>.
+      Fonts: Young Serif, Libre Franklin, IM Fell English.</p>
+  </div>
+</footer>
+
+<script>
+(() => {
+  /* deckled page edges: seeded jagged clip-paths */
+  function rng(seed) { let s = seed * 9301 + 49297; return () => (s = (s * 9301 + 49297) % 233280) / 233280; }
+  function tear(el) {
+    const w = el.offsetWidth, h = el.offsetHeight;
+    if (!w || !h) return;
+    const edge = el.dataset.edge || "all", amp = +(el.dataset.amp || 3), step = +(el.dataset.step || 12);
+    const r = rng(+(el.dataset.seed || (w + h))), j = () => r() * amp, pts = [];
+    const top = edge === "all" || edge === "top", bottom = edge === "all", lr = edge === "all";
+    for (let x = 0; x <= w; x += step * (0.6 + r() * 0.8)) pts.push([x, top ? j() : 0]);
+    pts.push([w, top ? j() : 0]);
+    if (lr) for (let y = step; y < h; y += step * (0.5 + r() * 0.6)) pts.push([w - j(), y]);
+    for (let x = w; x >= 0; x -= step * (0.6 + r() * 0.8)) pts.push([x, bottom ? h - j() : h]);
+    pts.push([0, bottom ? h - j() : h]);
+    if (lr) for (let y = h - step; y > 0; y -= step * (0.5 + r() * 0.6)) pts.push([j(), y]);
+    el.style.clipPath = "polygon(" + pts.map(([x, y]) => `${x.toFixed(1)}px ${y.toFixed(1)}px`).join(",") + ")";
+  }
+  const torn = [...document.querySelectorAll(".torn")];
+  const ro = new ResizeObserver(es => es.forEach(e => tear(e.target)));
+  torn.forEach(el => ro.observe(el));
+
+  const nav = document.getElementById("nav");
+  const onScroll = () => nav.classList.toggle("scrolled", scrollY > 600);
+  addEventListener("scroll", onScroll, { passive: true }); onScroll();
+
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: .15 });
+  document.querySelectorAll(".reveal").forEach(el => io.observe(el));
+
+  /* "not a mirror": lines light up, then the mirror script flips the right way round */
+  const lines = [...document.querySelectorAll("#lines > span")], mirror = document.getElementById("mirror-text");
+  const lineIo = new IntersectionObserver(es => es.forEach(e => {
+    if (!e.isIntersecting) return;
+    lines.forEach((l, i) => setTimeout(() => l.classList.add("lit"), i * 450));
+    setTimeout(() => mirror.classList.add("flip"), lines.length * 450 + 500);
+    lineIo.disconnect();
+  }), { threshold: .5 });
+  lineIo.observe(document.getElementById("lines"));
+
+  /* ---------- scroll demo ----------
+     Everything is driven by p (0..6) from scroll position. Elements that can sit on either
+     screen (the drawing window, the cursor) have one copy per screen; each screen clips its
+     copy, so a window dragged across the gap is cut at the bezels like on real monitors. */
+  (() => {
+    const sec = document.getElementById("see-it"), stage = document.getElementById("stage"), wrapEl = document.getElementById("stage-wrap");
+    const scrPc = document.getElementById("scr-pc"), scrDev = document.getElementById("scr-dev"), devBezel = document.getElementById("dev-bezel");
+    const waiting = document.getElementById("dev-waiting"), label = document.getElementById("demo-label");
+    const caps = [...document.querySelectorAll("#demo-caps h2")], bars = [...document.querySelectorAll("#demo-bars b")];
+    const PC = { x: 14, y: 14, w: 640, h: 400 };
+    const DEV_CX = 937, DEV_CY = 214; // right bezel edge lands on the stage's right edge (1160)
+    const winHtml = `<div class="tb"><span>Sketch &mdash; study of hands</span><i></i><i></i></div>
+      <div class="cv"><img src="media/davinci/hands.jpg" alt="">
+      <svg viewBox="0 0 300 200" preserveAspectRatio="xMidYMid slice"><path d="M38 150 C 60 70, 105 52, 128 104 S 170 176, 204 112 S 246 38, 268 86"/>
+      <g class="pen" opacity="0"><g transform="rotate(26)"><rect x="-3" y="-96" width="6" height="88" rx="3" fill="#2b2b2b"/><rect x="-1.2" y="-96" width="2" height="88" fill="#555"/><path d="M-3 -8 L3 -8 L0 0 Z" fill="#1d1d1d" stroke="none"/></g></g></svg></div>`;
+    const curHtml = `<svg viewBox="0 0 16 22" width="16" height="22"><path d="M1 1 L1 17 L5.2 13.2 L8 20 L10.6 19 L7.8 12.3 L13.5 12.3 Z" fill="#fff" stroke="#111" stroke-width="1.2" stroke-linejoin="round"/></svg>`;
+    function span(cls, html) {
+      return [scrPc, scrDev].map(s => { const el = document.createElement("div"); el.className = cls; el.innerHTML = html; s.appendChild(el); return el; });
+    }
+    const wins = span("win", winHtml), curs = span("cursor", curHtml), rips = span("ripple", "");
+    const paths = wins.map(w => w.querySelector("svg > path")), pens = wins.map(w => w.querySelector(".pen"));
+    const len = paths[0].getTotalLength();
+    paths.forEach(pa => { pa.style.strokeDasharray = len; pa.style.strokeDashoffset = len; });
+
+    const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+    const ease = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const lr = (a, b, t) => ({ x: lerp(a.x, b.x, t), y: lerp(a.y, b.y, t), w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t) });
+    let P = 0;
+    const seg = (a, b) => ease((P - a) / (b - a));
+    // move with transforms (GPU, sub-pixel smooth); only touch width/height when they change
+    function place(els, r, screens, extra = "") {
+      els.forEach((el, i) => {
+        const s = screens[i];
+        el.style.transform = `translate3d(${(r.x - s.x).toFixed(2)}px, ${(r.y - s.y).toFixed(2)}px, 0)${extra}`;
+        if (r.w != null) {
+          const w = r.w.toFixed(1) + "px", h = r.h.toFixed(1) + "px";
+          if (el.style.width !== w) el.style.width = w;
+          if (el.style.height !== h) el.style.height = h;
+        }
+      });
+    }
+    function box(el, r, extra = {}) {
+      el.style.transform = `translate3d(${r.x.toFixed(2)}px, ${r.y.toFixed(2)}px, 0)`;
+      const w = r.w.toFixed(1) + "px", h = r.h.toFixed(1) + "px";
+      if (el.style.width !== w) el.style.width = w;
+      if (el.style.height !== h) el.style.height = h;
+      Object.assign(el.style, extra);
+    }
+    const labels = [
+      "Display 1 · 2560 × 1600",
+      "Display 2 · tablet · 3200 × 2136 at 120 Hz",
+      "Display 2 · tablet · 3200 × 2136 at 120 Hz",
+      "", // pen readout, set live
+      "Display 2 · phone · 1080 × 2400",
+      "Display 2 removed · nothing left running"
+    ];
+    let lastStep = -1;
+    function target() {
+      const r = sec.getBoundingClientRect(), span_ = sec.offsetHeight - innerHeight;
+      return clamp(-r.top / span_, 0, 1) * 6;
+    }
+    function update() {
+      // second device: slides in, connects, morphs tablet -> phone, then is removed
+      const devIn = seg(0.45, 1.05), devOut = seg(5.3, 5.85), morph = seg(4.05, 4.65);
+      const dw = lerp(420, 190, morph), dh = lerp(280, 400, morph);
+      const pad = lerp(13, 10, morph);
+      const dev = { x: DEV_CX - dw / 2 + (1 - devIn) * 60 + devOut * 60, y: DEV_CY - dh / 2, w: dw, h: dh };
+      const vis = devIn * (1 - devOut);
+      box(scrDev, dev, { opacity: vis });
+      box(devBezel, { x: dev.x - pad, y: dev.y - pad, w: dw + pad * 2, h: dh + pad * 2 }, { opacity: vis, borderRadius: lerp(24, 30, morph).toFixed(1) + "px" });
+      waiting.style.opacity = 1 - seg(1.3, 1.7);
+
+      // drawing window: on the PC, dragged onto the device, follows the morph, comes home at the end
+      const home = { x: PC.x + 54, y: PC.y + 40, w: 320, h: 230 };
+      const inset = lerp(14, 8, morph);
+      const onDev = { x: dev.x + inset, y: dev.y + inset, w: dw - inset * 2, h: dh - inset * 2 };
+      let w = lr(home, onDev, seg(2.0, 2.8));
+      w = lr(w, home, seg(5.0, 5.45));
+      place(wins, w, [PC, dev]);
+
+      // cursor: comes to the title bar, drags, lets go
+      const grab = { x: w.x + w.w * 0.45, y: w.y + 9 };
+      const from = { x: PC.x + 470, y: PC.y + 330 };
+      const cp = { x: lerp(from.x, grab.x, seg(1.65, 1.95)), y: lerp(from.y, grab.y, seg(1.65, 1.95)) };
+      place(curs, cp, [PC, dev]);
+      const curA = seg(1.6, 1.7) * (1 - seg(2.85, 2.95));
+      curs.forEach(c => c.style.opacity = curA);
+
+      // pen stroke on the tablet
+      const draw = seg(3.1, 3.85);
+      paths.forEach(pa => pa.style.strokeDashoffset = len * (1 - draw));
+      const pt = paths[0].getPointAtLength(len * draw);
+      const penA = seg(3.0, 3.12) * (1 - seg(3.88, 4.0));
+      pens.forEach(pe => { pe.setAttribute("transform", `translate(${pt.x.toFixed(1)} ${pt.y.toFixed(1)})`); pe.setAttribute("opacity", penA); });
+
+      // touch ripple on the phone
+      const tap = (P - 4.7) / 0.35;
+      const ripA = tap > 0 && tap < 1 ? 1 - tap : 0;
+      place(rips, { x: dev.x + dw * 0.5, y: dev.y + dh * 0.62 }, [PC, dev], ` scale(${(1 + clamp(tap, 0, 1) * 2.4).toFixed(3)})`);
+      rips.forEach(ri => ri.style.opacity = ripA);
+
+      // captions, progress, label
+      const step = Math.min(5, Math.floor(P));
+      if (step !== lastStep) { caps.forEach((c, i) => c.classList.toggle("on", i === step)); lastStep = step; }
+      bars.forEach((b, i) => b.style.transform = `scaleX(${clamp(P - i, 0, 1)})`);
+      label.textContent = step === 3
+        ? `Pen · pressure ${(0.5 + 0.35 * Math.sin(draw * 9)).toFixed(2)} · tilt 26°`
+        : labels[step];
+    }
+    function fit() {
+      // same width as the page's content column, so the monitor lines up with the caption
+      const col = Math.min(1160, wrapEl.clientWidth - (innerWidth <= 600 ? 32 : 48));
+      const s = Math.min(col / 1160, (wrapEl.clientHeight - 20) / 470);
+      stage.style.transform = `translate(-50%, -50%) scale(${s.toFixed(4)})`;
+    }
+    // ease the shown progress toward the scroll position, so wheel notches glide instead of jump
+    const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let raf = 0;
+    function tick() {
+      const t = target(), d = t - P;
+      P = reduce || Math.abs(d) < 0.0008 ? t : P + d * 0.14;
+      update();
+      raf = P === t ? 0 : requestAnimationFrame(tick);
+    }
+    const kick = () => { if (!raf) raf = requestAnimationFrame(tick); };
+    addEventListener("scroll", kick, { passive: true });
+    addEventListener("resize", () => { fit(); kick(); });
+    new ResizeObserver(fit).observe(wrapEl);
+    P = target(); fit(); update();
+  })();
+
+  /* pen test */
+  const grid = document.getElementById("grid"), cv = document.getElementById("ink"), ctx = cv.getContext("2d");
+  const readout = document.getElementById("readout"), hint = document.getElementById("hint"), kind = document.getElementById("pen-kind");
+  let color = "#3a2617", last = null, strokes = [];
+  function size() {
+    const dpr = devicePixelRatio || 1;
+    cv.width = grid.clientWidth * dpr; cv.height = grid.clientHeight * dpr;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.lineCap = "round"; ctx.lineJoin = "round";
+    strokes.forEach(s => seg(...s, false));
+  }
+  function seg(a, b, c, rec = true) {
+    ctx.strokeStyle = c; ctx.lineWidth = 1.2 + b.p * 9;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    if (rec) strokes.push([a, b, c]);
+  }
+  function pt(e) {
+    const r = grid.getBoundingClientRect();
+    const p = e.pointerType === "mouse" ? (e.buttons ? 0.5 : 0) : e.pressure;
+    return { x: e.clientX - r.left, y: e.clientY - r.top, p };
+  }
+  grid.addEventListener("pointerdown", e => { grid.setPointerCapture(e.pointerId); last = pt(e); hint.style.display = "none"; });
+  grid.addEventListener("pointermove", e => {
+    for (const ev of (e.getCoalescedEvents ? e.getCoalescedEvents() : [e])) {
+      const q = pt(ev);
+      readout.textContent = `Pointer at ${Math.round(q.x)}, ${Math.round(q.y)} with pressure ${q.p.toFixed(2)}`;
+      if (last && ev.buttons) { seg(last, q, color); last = q; }
+    }
+    kind.textContent = { pen: "Pen" + (e.tiltX || e.tiltY ? `, tilt ${e.tiltX}° / ${e.tiltY}°` : ""), touch: "Touch", mouse: "Mouse" }[e.pointerType] || e.pointerType;
+  });
+  ["pointerup", "pointercancel"].forEach(t => grid.addEventListener(t, () => last = null));
+  const colorChips = document.querySelectorAll(".tools .chip[data-color]");
+  colorChips.forEach(b => b.addEventListener("click", () => { colorChips.forEach(x => x.classList.remove("on")); b.classList.add("on"); color = b.dataset.color; }));
+  document.getElementById("clear").addEventListener("click", () => { strokes = []; ctx.clearRect(0, 0, cv.width, cv.height); hint.style.display = ""; });
+  new ResizeObserver(size).observe(grid);
+
+  /* mini dashboard plays out a pairing */
+  const pinEl = document.getElementById("pin"), statusText = document.getElementById("status-text");
+  document.getElementById("newpin").addEventListener("click", () => { const n = String(Math.floor(Math.random() * 1e6)).padStart(6, "0"); pinEl.textContent = n.slice(0, 3) + " " + n.slice(3); });
+  const dashIo = new IntersectionObserver(es => es.forEach(e => {
+    if (!e.isIntersecting) return; dashIo.disconnect();
+    setTimeout(() => { statusText.textContent = "Tablet found over USB tethering"; }, 1400);
+    setTimeout(() => { document.getElementById("paired").textContent = "Your tablet"; statusText.textContent = "Paired"; }, 2800);
+    setTimeout(() => { document.getElementById("stream").textContent = "2560 × 1600 at 120 Hz"; statusText.textContent = "Streaming to your tablet over USB tethering"; }, 4000);
+  }), { threshold: .6 });
+  dashIo.observe(pinEl);
+
+  document.getElementById("share").addEventListener("click", async e => {
+    const data = { title: "XDisplay", text: "Your Android tablet as a second screen and pen display for Windows.", url: location.href };
+    try { if (navigator.share) await navigator.share(data); else { await navigator.clipboard.writeText(location.href); e.target.textContent = "Link copied"; } } catch {}
+  });
+
+  /* live star count, direct download links, download total */
+  const api = "https://api.github.com/repos/24f2006988/xdisplay-app";
+  fetch(api).then(r => r.ok ? r.json() : Promise.reject()).then(repo => {
+    document.getElementById("stars").textContent = repo.stargazers_count.toLocaleString();
+  }).catch(() => {});
+  fetch(api + "/releases?per_page=100").then(r => r.ok ? r.json() : Promise.reject()).then(rels => {
+    const latest = rels.find(r => !r.prerelease && !r.draft);
+    if (!latest) return;
+    const exe = latest.assets.find(a => /setup.*\.exe$/i.test(a.name)), apk = latest.assets.find(a => /\.apk$/i.test(a.name));
+    if (exe) ["dl-exe", "dl-exe-2"].forEach(id => document.getElementById(id).href = exe.browser_download_url);
+    if (apk) document.getElementById("dl-apk").href = apk.browser_download_url;
+    const total = rels.reduce((n, r) => n + r.assets.reduce((m, a) => m + a.download_count, 0), 0);
+    if (total > 0) document.getElementById("dl-count").innerHTML = ` &middot; <b>${total.toLocaleString()}</b> downloads`;
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

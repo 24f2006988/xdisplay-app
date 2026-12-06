@@ -21,3 +21,6 @@ keystore.properties
 
 # Release output
 /dist/
+
+# stray video fragments
+*.m4s
